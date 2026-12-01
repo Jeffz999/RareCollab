@@ -19,6 +19,15 @@ from tqdm import tqdm
 from ._lib._llm import generate
 
 
+def _json_object(text):
+    """Parse an LLM reply as a JSON object; None (so the caller retries) for anything else."""
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
 # ↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓
 # ↓-↓-Preprocessing-↓-↓
 def p_to_label(p: float) -> str:
@@ -418,11 +427,9 @@ def hpo_llm_one(
     last_output = None
     for attempt in range(3):
         last_output = generate(prompt_text, llm_config)
-        try:
-            obj = json.loads(last_output)
+        obj = _json_object(last_output)
+        if obj is not None:
             break
-        except json.JSONDecodeError:
-            continue
 
     if obj is None:
         raise RuntimeError(
@@ -703,11 +710,9 @@ def omim_llm_one(
     last_output = None
     for attempt in range(3):
         last_output = generate(prompt_text, llm_config)
-        try:
-            obj = json.loads(last_output)
+        obj = _json_object(last_output)
+        if obj is not None:
             break
-        except json.JSONDecodeError:
-            continue
 
     if obj is None:
         raise RuntimeError(
@@ -1148,9 +1153,12 @@ def literature_fetch_one(
             llm_output_fixed = last_output.replace("\\t", "\t")
             try:
                 obj = pd.read_csv(StringIO(llm_output_fixed), sep="\t", dtype=str)
-                break
             except Exception:
                 continue
+            # Prose parses as a one-column "table"; only a real triage table counts.
+            if {"PMID", "Category"} <= set(obj.columns):
+                break
+            obj = None
 
         if obj is None:
             raise RuntimeError(
@@ -1255,11 +1263,9 @@ def literature_llm_one(
     last_output = None
     for attempt in range(3):
         last_output = generate(prompt_text, llm_config)
-        try:
-            obj = json.loads(last_output)
+        obj = _json_object(last_output)
+        if obj is not None:
             break
-        except json.JSONDecodeError:
-            continue
 
     if obj is None:
         raise RuntimeError(
