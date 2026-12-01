@@ -251,7 +251,7 @@ def RunAgent(samplesheet, work_dir, llm_config, overwrite=False):
         samplesheet: Must contain sampleID, candidates_path,
             vartogene_feather_path columns.
         work_dir: Pipeline work directory.
-        llm_config: Dict with keys model_name, ollama_url, temperature, num_parallel.
+        llm_config: Dict with keys model_name, base_url, temperature, num_parallel.
         config: Optional worker config dict. Recognized keys:
             insilico_merge_workers (int, default 1)
         overwrite: Re-run even if outputs exist.

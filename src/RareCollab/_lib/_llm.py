@@ -55,15 +55,19 @@ def generate(prompt: str, llm_config: dict, *, json_mode: bool = True, timeout: 
 
     payload = {
         "model": model_name,
-        "prompt": prompt,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": temperature,
         "stream": False,
-        "options": {"temperature": temperature},
+        **({"response_format": {"type": "json_object"}} if json_mode else {}),
     }
     r = _SESSION.post(
-        f"{llm_config['ollama_url'].rstrip('/')}/api/generate", json=payload, timeout=timeout
+        f"{llm_config['base_url'].rstrip('/')}/v1/chat/completions", json=payload, timeout=timeout
     )
     r.raise_for_status()
-    text = r.json().get("response", "").strip()
+    text = (r.json()["choices"][0]["message"]["content"] or "").strip()
+    # Guard for a chat template that leaves reasoning inline in content.
+    if text.startswith("<think>") and "</think>" in text:
+        text = text.split("</think>", 1)[1].strip()
 
     if record_dir:
         out = Path(record_dir)

@@ -1,17 +1,10 @@
-import importlib.util
 import json
-from pathlib import Path
 
 import pytest
 
-# Load the module by path: `import RareCollab` pulls in every agent and its heavy deps.
-_SPEC = importlib.util.spec_from_file_location(
-    "_llm", Path(__file__).parents[1] / "src/RareCollab/_lib/_llm.py"
-)
-_llm = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(_llm)
+from RareCollab._lib import _llm
 
-CFG = {"model_name": "m", "ollama_url": "http://x/", "temperature": 0.2}
+CFG = {"model_name": "m", "base_url": "http://x/", "temperature": 0.2}
 
 
 class _Resp:
@@ -22,7 +15,7 @@ class _Resp:
         pass
 
     def json(self):
-        return {"response": f"  {self._text}  "}
+        return {"choices": [{"message": {"content": f"  {self._text}  "}}]}
 
 
 @pytest.fixture(autouse=True)
@@ -95,3 +88,25 @@ def test_json_mode_changes_key(monkeypatch, tmp_path):
     _llm.generate("p", CFG, json_mode=True)
     _llm.generate("p", CFG, json_mode=False)
     assert len(list(tmp_path.glob("*.jsonl"))) == 2
+
+
+def test_request_body_per_json_mode(monkeypatch):
+    calls = []
+
+    def post(url, json, timeout):
+        calls.append((url, json))
+        return _Resp("ok")
+
+    monkeypatch.setattr(_llm._SESSION, "post", post)
+    _llm.generate("p", CFG, json_mode=True)
+    _llm.generate("p", CFG, json_mode=False)
+    base = {
+        "model": "m",
+        "messages": [{"role": "user", "content": "p"}],
+        "temperature": 0.2,
+        "stream": False,
+    }
+    assert calls == [
+        ("http://x/v1/chat/completions", {**base, "response_format": {"type": "json_object"}}),
+        ("http://x/v1/chat/completions", base),
+    ]

@@ -318,13 +318,13 @@ def RunAgent(
       1. Filter candidates by ClinVar membership (per sample)
       2. Merge ClinVar-relevant variants across samples (dedup)
       3. Fetch ClinVar submission XML from NCBI API
-      4. Evaluate each variant's evidence with LLM (ollama)
+      4. Evaluate each variant's evidence with LLM (llama.cpp)
 
     Args:
         samplesheet: Must contain sampleID + candidates_path columns.
         work_dir: Pipeline work directory.
         references: AimReferences (uses references.rarecollab.clinvar_feather).
-        llm_config: Dict with keys model_name, ollama_url, temperature.
+        llm_config: Dict with keys model_name, base_url, temperature.
         ncbi_email: NCBI account email (optional, increases rate limit).
         local_clinvar: directory holding ClinVar submission records, shared
             across runs and across cohorts. Left None, records live under
@@ -407,7 +407,7 @@ def RunAgent(
         params["api_key"] = ncbi_api_key
 
     NCBI_WORKERS = 2  # NCBI rate limit
-    LLM_WORKERS = llm_config.get("num_parallel", 1)  # match OLLAMA_NUM_PARALLEL
+    LLM_WORKERS = llm_config.get("num_parallel", 1)  # match the server's --parallel slots
     MAX_TRY = 3
     TRUNCATE = 3000  # per-submission cap applied when building the prompt
 

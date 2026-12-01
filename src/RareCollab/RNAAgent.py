@@ -1070,7 +1070,7 @@ def RunAgent(
         samplesheet: must have sampleID and candidates_path; rna_bam_path is
             used for allele quantification when present.
         work_dir: pipeline work directory.
-        llm_config: dict with model_name, ollama_url, temperature, num_parallel.
+        llm_config: dict with model_name, base_url, temperature, num_parallel.
         clingen_dosage: path to the ClinGen dosage-sensitivity CSV.
         overwrite: redo work that already has output.
         clinvar_burden: include the per-junction count of pathogenic and benign

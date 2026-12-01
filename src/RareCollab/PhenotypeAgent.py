@@ -462,7 +462,7 @@ def RunAgent_HPO(samplesheet, work_dir, llm_config, overwrite=False):
     Args:
         samplesheet: Pipeline samplesheet (used for phenotype_agent_root + sanity).
         work_dir: Pipeline work directory.
-        llm_config: Dict with keys model_name, ollama_url, temperature, num_parallel.
+        llm_config: Dict with keys model_name, base_url, temperature, num_parallel.
         overwrite: Re-run even if outputs exist.
     """
     work_dir = Path(work_dir)
@@ -749,7 +749,7 @@ def RunAgent_OMIM(samplesheet, work_dir, llm_config, overwrite=False):
     Args:
         samplesheet: Pipeline samplesheet.
         work_dir: Pipeline work directory.
-        llm_config: Dict with keys model_name, ollama_url, temperature, num_parallel.
+        llm_config: Dict with keys model_name, base_url, temperature, num_parallel.
         overwrite: Re-run even if outputs exist.
     """
     work_dir = Path(work_dir)
@@ -1313,7 +1313,7 @@ def RunAgent_Literature(
     Args:
         samplesheet: Pipeline samplesheet.
         work_dir: Pipeline work directory.
-        llm_config: Dict with keys model_name, ollama_url, temperature, num_parallel.
+        llm_config: Dict with keys model_name, base_url, temperature, num_parallel.
         ncbi_email: NCBI account email (recommended, raises rate limit).
         ncbi_api_key: NCBI API key (recommended, raises rate limit).
         overwrite: Re-run even if outputs exist.

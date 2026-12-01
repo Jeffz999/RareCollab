@@ -4,7 +4,7 @@
 
 # Introduction
 
-**RareCollab** is a Python package for rare diseases powered by **Ollama**. It integrates multimodal patient data, including **DNA**, **RNA**, and **phenotype** information, to support candidate variant prioritization and diagnostic interpretation.
+**RareCollab** is a Python package for rare diseases powered by a local LLM (**llama.cpp** serving **Inkling-2-Mini**). It integrates multimodal patient data, including **DNA**, **RNA**, and **phenotype** information, to support candidate variant prioritization and diagnostic interpretation.
 
 Our paper is available on **arXiv**: <https://arxiv.org/abs/2602.04058>
 
@@ -84,15 +84,15 @@ fasta_references = RareCollab.Setup.BuildReferenceIndex(ref_dir=ref_dir, ref_ver
 # Pull and prepare the Singularity images for the required tools
 singularity_images = RareCollab.Setup.PrepareSingularityImages(ref_dir=ref_dir)
 
-# Skip the Ollama image if you will point the agents at an LLM server
+# Skip the llama.cpp image if you will point the agents at an LLM server
 # someone else is hosting:
 # singularity_images = RareCollab.Setup.PrepareSingularityImages(
-#     ref_dir=ref_dir, include_ollama=False)
+#     ref_dir=ref_dir, include_llm=False)
 ```
 
 Each call returns a handle (`references`, `fasta_references`, `singularity_images`) that later steps will use, so run all three before continuing.
 
-`PrepareSingularityImages` pulls two images into `<ref_dir>/singularity_cache`: VEP, and Ollama for the LLM server. The first run downloads several gigabytes and converts them to `.sif`, which takes a few minutes; later runs reuse the files. Doing it here means a GPU job never has to reach Docker Hub itself — on many clusters the compute nodes cannot.
+`PrepareSingularityImages` pulls two images into `<ref_dir>/singularity_cache`: VEP, and llama.cpp's `llama-server` (CUDA build, from `ghcr.io`) for the LLM server. The first run downloads several gigabytes and converts them to `.sif`, which takes a few minutes; later runs reuse the files. Doing it here means a GPU job never has to reach a container registry itself — on many clusters the compute nodes cannot.
 
 ### 1.4 Load the samplesheet
 
@@ -502,7 +502,7 @@ samplesheet = RareCollab.DiagnosticEngine.Candidates(
 
 ### 4.1 Launch the LLM Server
 
-The agents talk to an **Ollama** server over HTTP. Start one by whichever route
+The agents talk to a **llama.cpp** `llama-server` over its OpenAI-compatible HTTP API. Start one by whichever route
 fits your machine, then capture its connection details into `llm_config` — the
 rest of the pipeline only ever sees `llm_config`.
 
@@ -524,12 +524,13 @@ server = RareCollab.Setup.LaunchLLMServer(
     mem="64G",
     port=12321,
     num_parallel=2,
-    model_name="gpt-oss:20b",
-    job_name="ollama_server",
+    model_name="unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
+    job_name="llm_server",
     log_dir=work_dir,
     cpus_per_task=1,
     gpus=1,
-    timeout_seconds=300,
+    timeout_seconds=1800,
+    ctx_per_slot=32768,
 )
 ```
 
@@ -541,14 +542,15 @@ server = RareCollab.Setup.LaunchLLMServer(
 | `partition` | *str* | The SLURM partition to launch the server on. |
 | `nodelist` | *str* | A specific node to run on. Leave it unset to let SLURM pick any node in the partition — pinning to one node means queueing behind whoever is already using it. |
 | `port` | *int* | The port the server listens on. Change it if the default is already taken on that node. |
-| `num_parallel` | *int* | How many requests the model serves concurrently. **This is the throughput dial**: it sets `OLLAMA_NUM_PARALLEL` on the server and is also returned in `llm_config`, where the agents use it as their worker count. Each extra slot costs a little GPU memory for its KV cache, so on a 40–80 GB card a 20B model comfortably supports 8 or more. |
-| `model_name` | *str* | The model to serve (e.g. `gpt-oss:20b`). Pulled on first launch, which for a 20B model takes several minutes. |
+| `num_parallel` | *int* | How many requests the model serves concurrently. **This is the throughput dial**: it sets `--parallel` on `llama-server` and is also returned in `llm_config`, where the agents use it as their worker count. Each extra slot costs a little GPU memory for its KV cache, and the server's total context is `ctx_per_slot × num_parallel`. |
+| `model_name` | *str* | The Hugging Face GGUF to serve, as `repo:quant` (default `unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL`). Downloaded on first launch into `$LLAMA_CACHE` (default `~/.cache/llama.cpp`); the 17.6 GB file takes a while. |
 | `job_name` | *str* | SLURM job name, also used for the log filename. |
 | `log_dir` | *str* | Where to write `<job_name>.log`. The server's own output goes here, and it is the first place to look if startup fails. |
-| `timeout_seconds` | *int* | How long to wait for the job to start **and** for the model to become ready. Raise it on a busy queue, or when the model has not been pulled on that node before. |
+| `timeout_seconds` | *int* | How long to wait for the job to start **and** for the model to become ready. Raise it on a busy queue, or when the model has not been downloaded on that node before. |
 | `mem` | *str* | SLURM system-memory request, for example `"64G"`. This is **CPU RAM, not GPU VRAM** — model weights live in GPU memory, which is fixed by the card. |
 | `cpus_per_task` | *int* | CPU cores allocated to the server process. |
-| `gpus` | *int* | GPUs requested via `--gres=gpu:N`. One is enough for a 20B model at 4-bit (~13 GB); more only helps when the weights do not fit on a single card, and does nothing for throughput. |
+| `ctx_per_slot` | *int* | Context tokens per parallel slot. Default `32768`. |
+| `gpus` | *int* | GPUs requested via `--gres=gpu:N`. One is enough for Inkling-2-Mini at 4-bit (~18 GB); more only helps when the weights do not fit on a single card, and does nothing for throughput. |
 
 </details>
 
@@ -561,35 +563,35 @@ server later, and to stop it.
 <details>
 <summary>Option B — on a machine with its own GPU</summary>
 
-No SLURM needed. This starts Ollama on the machine running the notebook, pulls
-the model if it is missing, and waits until it answers:
+No SLURM needed. This starts `llama-server` on the machine running the notebook, which
+downloads the model if it is missing, and waits until it answers:
 
 ```python
 server = RareCollab.Setup.LaunchLocalLLMServer(
-    model_name="gpt-oss:20b",
+    model_name="unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
     num_parallel=2,
     log_dir=work_dir,
 )
 ```
 
-That form needs an `ollama` binary on the machine. On a cluster node you
+That form needs a `llama-server` binary on the machine. On a cluster node you
 usually cannot install one, but you can run the same image SLURM would:
 
 ```python
 server = RareCollab.Setup.LaunchLocalLLMServer(
-    model_name="gpt-oss:20b",
+    model_name="unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
     port=12321,
     num_parallel=2,
     log_dir=work_dir,
-    container=singularity_images.ollama,
+    container=singularity_images.llm,
 )
 ```
 
 Take this route when you are sitting on a GPU node that has Singularity but no
-SLURM client and no `ollama` — the usual shape of an interactive allocation,
+SLURM client and no `llama-server` — the usual shape of an interactive allocation,
 and the case where neither of the other options works. Passing
-`singularity_images.ollama` uses the `.sif` pulled during setup; passing
-`RareCollab.Setup.OLLAMA_CONTAINER` instead fetches the image from Docker Hub
+`singularity_images.llm` uses the `.sif` pulled during setup; passing
+`RareCollab.Setup.LLAMACPP_CONTAINER` instead fetches the image from `ghcr.io`
 on first use, which the node may not be able to reach.
 
 A server already listening on the port is reused rather than replaced. The
@@ -600,13 +602,14 @@ server is started detached, so it survives a kernel restart.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `model_name` | *str* | The model to serve. Pulled if the server does not already hold it. |
-| `port` | *int* | The port to serve on. `11434` is Ollama's own default. |
-| `num_parallel` | *int* | Requests served at once. Match the agents' `num_parallel`. More than the GPU's memory allows makes Ollama queue rather than fail, which presents as slowness with nothing in the log. |
-| `log_dir` | *str* | Where `ollama-server.log` goes. The working directory if empty. |
-| `timeout_seconds` | *int* | Covers startup and the model pull together; a first pull of a 20B model is several minutes on a fast link. |
-| `host` | *str* | `127.0.0.1` keeps the server off the network. Use `0.0.0.0` only to reach it from another machine, and only on a trusted one — Ollama has no authentication. |
-| `container` | *str or Path* | Run Ollama from this image rather than from a binary on `PATH`: `singularity_images.ollama`, or `Setup.OLLAMA_CONTAINER` for the `docker://` URI. `None` uses the host's own `ollama`. |
+| `model_name` | *str* | The GGUF to serve, as `repo:quant`. Downloaded on first start. |
+| `port` | *int* | The port to serve on. |
+| `num_parallel` | *int* | Requests served at once. Match the agents' `num_parallel`. Each slot gets `ctx_per_slot` tokens of KV cache. |
+| `log_dir` | *str* | Where `llama-server.log` goes. The working directory if empty. |
+| `timeout_seconds` | *int* | Covers startup and the first model download together. |
+| `ctx_per_slot` | *int* | Context tokens per parallel slot. Default `32768`. |
+| `host` | *str* | `127.0.0.1` keeps the server off the network. Use `0.0.0.0` only to reach it from another machine, and only on a trusted one — `llama-server` has no authentication by default. |
+| `container` | *str or Path* | Run `llama-server` from this image rather than from a binary on `PATH`: `singularity_images.llm`, or `Setup.LLAMACPP_CONTAINER` for the `docker://` URI. `None` uses the host's own `llama-server`. |
 | `container_exec` | *str* | Path to `singularity` or `apptainer`. Found automatically; pass it only when it sits somewhere a login shell does not reveal. |
 
 </details>
@@ -617,16 +620,16 @@ server is started detached, so it survives a kernel restart.
 <summary>Option C — a server that is already running</summary>
 
 If someone else maintains the server, or you started one by hand, point at it
-directly. `CheckLLMServer` confirms it answers and holds the model, which is
+directly. `CheckLLMServer` confirms it answers (`/health`) and serves the model (`/v1/models`), which is
 worth doing before a run rather than discovering it one failed request at a
 time, hours in:
 
 ```python
-RareCollab.Setup.CheckLLMServer("http://<host>:<port>", "gpt-oss:20b")
+RareCollab.Setup.CheckLLMServer("http://<host>:<port>", "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL")
 
 server = {
-    "model_name": "gpt-oss:20b",
-    "ollama_url": "http://<host>:<port>",
+    "model_name": "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
+    "base_url": "http://<host>:<port>",
     "num_parallel": 2,
 }
 ```
@@ -641,11 +644,11 @@ serving. Rebuild the handle by hand rather than relaunching — the node name is
 in the launch output, and `squeue -j <job id> -h -o %N` gives it back:
 
 ```python
-RareCollab.Setup.CheckLLMServer("http://<node>:12321", "gpt-oss:20b")
+RareCollab.Setup.CheckLLMServer("http://<node>:12321", "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL")
 
 server = {
-    "model_name": "gpt-oss:20b",
-    "ollama_url": "http://<node>:12321",
+    "model_name": "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
+    "base_url": "http://<node>:12321",
     "num_parallel": 2,
     "job_id": "<SLURM job id>",
 }
@@ -665,7 +668,7 @@ Whichever option you used, `server` has the same shape:
 ```python
 llm_config = RareCollab.Setup.LLMConfig(
     model_name=server["model_name"],
-    ollama_url=server["ollama_url"],
+    base_url=server["base_url"],
     num_parallel=server["num_parallel"],
     temperature=0.7,
 )
@@ -677,13 +680,13 @@ llm_config = RareCollab.Setup.LLMConfig(
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `model_name` | *str* | The served model name. Pass through from `server["model_name"]`. |
-| `ollama_url` | *str* | The server's URL. Pass through from `server["ollama_url"]`. |
+| `base_url` | *str* | The server's URL. Pass through from `server["base_url"]`. |
 | `num_parallel` | *int* | Number of parallel requests. Pass through from `server["num_parallel"]`. |
 | `temperature` | *float* | Sampling temperature. A value of `0.7` is recommended. |
 
-The agents call Ollama's native `/api/generate` endpoint, so the server has to
-be Ollama. An OpenAI-compatible endpoint — vLLM, a hosted API — will not work
-without changes to the agent code.
+The agents call the OpenAI-compatible `/v1/chat/completions` endpoint, so any
+server speaking it (llama.cpp, vLLM, a hosted API) works; JSON-answering agents
+request `response_format: json_object`.
 
 </details>
 

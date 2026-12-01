@@ -2,6 +2,7 @@
 
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -67,7 +68,7 @@ def RecommendWorkerConfig(samplesheet):
     }
 
 
-def PrepareSingularityImages(ref_dir, include_ollama=True):
+def PrepareSingularityImages(ref_dir, include_llm=True):
     """
     Pull/build Singularity images. The cache directory is persistent across
     batches; place it next to the reference bundle (e.g. ref_dir/singularity_cache).
@@ -92,8 +93,8 @@ def PrepareSingularityImages(ref_dir, include_ollama=True):
     images = {
         "vep": ("docker://ensemblorg/ensembl-vep:release_104.3", "vep.sif"),
     }
-    if include_ollama:
-        images["ollama"] = (OLLAMA_CONTAINER, "ollama.sif")
+    if include_llm:
+        images["llm"] = (LLAMACPP_CONTAINER, "llama-cpp-server.sif")
 
     results = {}
 
@@ -137,7 +138,7 @@ def PrepareSingularityImages(ref_dir, include_ollama=True):
         results[name] = sif_path
 
     print("\nAll Singularity images are ready.")
-    return SingularityImages(vep=results["vep"], ollama=results.get("ollama"))
+    return SingularityImages(vep=results["vep"], llm=results.get("llm"))
 
 
 def _validate_reference_inputs(references):
@@ -967,41 +968,40 @@ def LoadRNABackground(csv_path, existing_sample_ids=None):
     return df[["sampleID", "rna_path", "strand", "pairedEnd"]].reset_index(drop=True)
 
 
-def CheckLLMServer(ollama_url, model_name=None, timeout=5):
+def CheckLLMServer(base_url, model_name=None, timeout=5):
     """
-    Confirm a server answers and, if asked, that it holds the model.
+    Confirm a llama.cpp server answers and, if asked, that it serves the model.
 
     Worth calling before a run rather than discovering it during one: the
     agents meet a wrong URL or a missing model one request at a time, hours
     in, and every failure looks like a model error rather than a setup one.
 
-    Returns the model names the server holds.
+    Returns the model ids the server serves.
     """
-    url = str(ollama_url).rstrip("/")
+    url = str(base_url).rstrip("/")
     try:
-        response = requests.get(f"{url}/api/tags", timeout=timeout)
-        response.raise_for_status()
+        response = requests.get(f"{url}/health", timeout=timeout)
+        detail = None if response.status_code == 200 else f"HTTP {response.status_code}"
     except requests.exceptions.RequestException as exc:
+        detail = type(exc).__name__
+    if detail:
         raise RuntimeError(
-            f"No Ollama server answering at {url} ({type(exc).__name__}). "
+            f"No llama.cpp server answering at {url} ({detail}). "
             f"Start one with Setup.LaunchLocalLLMServer() on this machine, or "
             f"Setup.LaunchLLMServer() on SLURM, or pass the URL of a server "
             f"running elsewhere."
-        ) from exc
-
-    models = [m.get("name", "") for m in response.json().get("models", [])]
-    if model_name and not any(m == model_name or m.startswith(f"{model_name}:") for m in models):
-        raise RuntimeError(
-            f"{url} is running but does not hold {model_name!r}. It has: "
-            f"{models or '(none)'}. Pull it with `ollama pull {model_name}` "
-            f"on that machine."
         )
 
-    print(
-        f"LLM server ready: {url}"
-        + (f"; model={model_name}" if model_name else "")
-        + f"; {len(models)} model(s) available"
-    )
+    resp = requests.get(f"{url}/v1/models", timeout=timeout)
+    resp.raise_for_status()
+    models = [m["id"] for m in resp.json()["data"]]
+    if model_name and model_name not in models:
+        raise RuntimeError(
+            f"{url} is running but serves {models}, not {model_name!r}. "
+            f"Relaunch it with model_name={model_name!r}."
+        )
+
+    print(f"LLM server ready: {url}; model={model_name}; {len(models)} model(s) available")
     return models
 
 
@@ -1170,7 +1170,30 @@ def LoadTrioSheet(csv_path, samplesheet):
     return df
 
 
-OLLAMA_CONTAINER = "docker://ollama/ollama:0.18.0"
+LLAMACPP_CONTAINER = "docker://ghcr.io/ggml-org/llama.cpp:server-cuda-b12888"
+
+
+def _llama_server_args(binary, model_name, host, port, num_parallel, ctx_per_slot):
+    """llama-server command line; --jinja routes reasoning to reasoning_content."""
+    return [
+        binary,
+        "-hf",
+        model_name,
+        "--alias",
+        model_name,
+        "--host",
+        host,
+        "--port",
+        str(port),
+        "--parallel",
+        str(num_parallel),
+        "--ctx-size",
+        str(ctx_per_slot * num_parallel),
+        "-ngl",
+        "999",
+        "--jinja",
+    ]
+
 
 _LOGIN_ENV_CACHE = {}
 
@@ -1226,7 +1249,7 @@ def _login_env(*modules):
 def _container_exec(container_exec=None):
     """
     Resolve the container binary (apptainer, else singularity) used to run
-    OLLAMA_CONTAINER.
+    LLAMACPP_CONTAINER.
 
     Falls back to a login shell when the kernel cannot see one, since
     `module load apptainer` is a shell function the kernel never ran.
@@ -1250,17 +1273,22 @@ def LaunchLLMServer(
     nodelist=None,
     port=12321,
     num_parallel=2,
-    model_name="gpt-oss:20b",
-    job_name="ollama_server",
+    model_name="unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
+    job_name="llm_server",
     log_dir="",
-    timeout_seconds=300,
+    timeout_seconds=1800,
     mem="64G",
     cpus_per_task=4,
     gpus=1,
+    ctx_per_slot=32768,
 ):
     """
-    Launch an Ollama LLM server via SLURM + Singularity, wait until ready,
+    Launch a llama.cpp LLM server via SLURM + Singularity, wait until ready,
     and return its connection information.
+
+    The first start downloads the GGUF into $LLAMA_CACHE (default
+    ~/.cache/llama.cpp, bound into the container via $HOME), which is why
+    timeout_seconds is generous.
 
     Parameters
     ----------
@@ -1268,14 +1296,16 @@ def LaunchLLMServer(
         SLURM system-memory request, for example "64G".
         This is CPU RAM, not GPU VRAM.
     cpus_per_task:
-        Number of CPU cores allocated to the Ollama server.
+        Number of CPU cores allocated to the llama.cpp server.
     gpus:
         Number of GPUs requested from SLURM.
+    ctx_per_slot:
+        Context tokens per parallel slot; the server gets ctx_per_slot * num_parallel.
 
     Returns
     -------
     dict
-        model_name, ollama_url, num_parallel, job_id, and node.
+        model_name, base_url, num_parallel, job_id, node, mem and gpus.
     """
 
     # SLURM's client and Singularity both arrive through the module system on
@@ -1290,7 +1320,7 @@ def LaunchLLMServer(
             f"No sbatch in this environment or in a login shell, so this host "
             f"({os.uname().nodename}) cannot submit SLURM jobs. Run from a "
             f"submit host, or serve on this machine with "
-            f"Setup.LaunchLocalLLMServer(container=Setup.OLLAMA_CONTAINER)."
+            f"Setup.LaunchLocalLLMServer(container=Setup.LLAMACPP_CONTAINER)."
         )
 
     try:
@@ -1300,10 +1330,15 @@ def LaunchLLMServer(
     if singularity_bin is None:
         raise RuntimeError(
             f"No apptainer or singularity in this environment or in a login "
-            f"shell; the batch script needs it to run {OLLAMA_CONTAINER}."
+            f"shell; the batch script needs it to run {LLAMACPP_CONTAINER}."
         )
 
     nodelist_line = f"#SBATCH --nodelist={nodelist}" if nodelist else ""
+    server_args = shlex.join(
+        _llama_server_args(
+            "/app/llama-server", model_name, "0.0.0.0", port, num_parallel, ctx_per_slot
+        )
+    )
 
     log_path = Path(log_dir) / f"{job_name}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1323,19 +1358,7 @@ set -euo pipefail
 # non-interactive bash, which never sources the profile that defines `module`.
 # The submitting process resolved this binary while it still had a shell to
 # ask.
-{singularity_bin} exec --nv \\
-    --env OLLAMA_HOST=0.0.0.0:{port} \\
-    --env OLLAMA_NUM_PARALLEL={num_parallel} \\
-    {OLLAMA_CONTAINER} \\
-    bash -c '
-        ollama serve &
-        server_pid=$!
-
-        sleep 10
-        ollama pull "{model_name}"
-
-        wait "$server_pid"
-    '
+{singularity_bin} exec --nv {LLAMACPP_CONTAINER} {server_args}
 """
 
     # Generate temporary SLURM script
@@ -1411,192 +1434,147 @@ set -euo pipefail
             f"Check SLURM reason and log: {log_path}"
         )
 
-    # Wait for Ollama API and requested model
-    ollama_url = f"http://{node}:{port}"
-    print(f"Waiting for Ollama API at {ollama_url} ...")
+    # Wait for the server to load the model; /health is 503 until then.
+    base_url = f"http://{node}:{port}"
+    print(f"Waiting for llama.cpp server at {base_url} ...")
 
     while time.time() - start < timeout_seconds:
         try:
-            response = requests.get(f"{ollama_url}/api/tags", timeout=2)
-            if response.status_code == 200:
-                models = [m.get("name", "") for m in response.json().get("models", [])]
-                if model_name in models or any(model_name in n for n in models):
-                    print(f"LLM server ready: {ollama_url}; model={model_name}")
-                    return {
-                        "model_name": model_name,
-                        "ollama_url": ollama_url,
-                        "num_parallel": num_parallel,
-                        "job_id": job_id,
-                        "node": node,
-                        "mem": mem,
-                        "gpus": gpus,
-                    }
-                print(
-                    f"Ollama is running, but {model_name} is not loaded yet. "
-                    f"Available models: {models}",
-                    flush=True,
-                )
+            if requests.get(f"{base_url}/health", timeout=2).status_code == 200:
+                CheckLLMServer(base_url, model_name)
+                return {
+                    "model_name": model_name,
+                    "base_url": base_url,
+                    "num_parallel": num_parallel,
+                    "job_id": job_id,
+                    "node": node,
+                    "mem": mem,
+                    "gpus": gpus,
+                }
         except requests.exceptions.RequestException:
             pass
 
-        time.sleep(5)
+        time.sleep(3)
 
     subprocess.run(["scancel", job_id], check=False, env=slurm_env)
     raise TimeoutError(
-        f"Ollama did not become ready within {timeout_seconds} "
+        f"llama.cpp server did not become ready within {timeout_seconds} "
         f"seconds. Job {job_id} was cancelled. Log: {log_path}"
     )
 
 
 def LaunchLocalLLMServer(
-    model_name="gpt-oss:20b",
+    model_name="unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
     port=12321,
     num_parallel=2,
     log_dir="",
-    timeout_seconds=600,
+    timeout_seconds=1800,
     host="127.0.0.1",
     container=None,
     container_exec=None,
+    ctx_per_slot=32768,
 ):
     """
-    Start an Ollama server on this machine and wait until it holds the model.
+    Start a llama.cpp server on this machine and wait until it serves the model.
 
     For a workstation or a single GPU box, anywhere there is no SLURM. The
     return value has the same shape as LaunchLLMServer's, so nothing
     downstream changes.
 
     A server already listening on `port` is adopted rather than replaced: a
-    second `ollama serve` would fail on the bound address, and a server someone
+    second llama-server would fail on the bound address, and a server someone
     else started is not this function's to take over.
 
-    OLLAMA_NUM_PARALLEL is read once at startup, so it applies only to a server
-    this call starts; an adopted one keeps whatever it was given. If the agents
-    run far slower than num_parallel suggests, that is the first thing to check.
+    num_parallel and ctx_per_slot apply only to a server this call starts; an
+    adopted one keeps whatever it was given. If the agents run far slower
+    than num_parallel suggests, that is the first thing to check.
 
     Args:
-        model_name: Ollama model identifier, pulled if the server lacks it.
-        port: port to serve on. 11434 is Ollama's own default.
+        model_name: Hugging Face GGUF repo:quant, downloaded on first start
+            into $LLAMA_CACHE (default ~/.cache/llama.cpp).
+        port: port to serve on.
         num_parallel: requests served at once. Match the agents' num_parallel.
-            More than the GPU's memory allows makes Ollama queue rather than
-            fail, which presents as slowness with nothing in the log.
-        log_dir: where ollama-server.log goes. The working directory if empty.
-        timeout_seconds: covers startup and the model pull together; a first
-            pull of a 20B model is several minutes on a fast link.
+        log_dir: where llama-server.log goes. The working directory if empty.
+        timeout_seconds: covers startup and the first model download together.
         host: 127.0.0.1 keeps the server off the network. Use 0.0.0.0 only to
-            reach it from another machine, and only on a trusted one - Ollama
-            has no authentication.
-        container: run Ollama out of this image instead of a binary on PATH -
-            pass Setup.OLLAMA_CONTAINER for the one SLURM uses. This is the
-            usual case on a cluster: the node has singularity but no ollama,
-            and nothing can be installed into it. None uses the host's own
-            ollama, which suits a workstation.
-        container_exec: path to singularity or apptainer. Found on PATH when
-            not given, which fails if the kernel started before
-            `module load singularity`.
+            reach it from another machine, and only on a trusted one -
+            llama-server has no authentication by default.
+        container: run llama-server out of this image instead of a binary on
+            PATH - pass Setup.LLAMACPP_CONTAINER for the one SLURM uses. This
+            is the usual case on a cluster: the node has apptainer but no
+            llama-server. None uses the host's own llama-server.
+        container_exec: path to apptainer or singularity. Found on PATH when
+            not given.
+        ctx_per_slot: context tokens per parallel slot.
 
     Returns:
-        dict with model_name, ollama_url, num_parallel, pid and node, plus
+        dict with model_name, base_url, num_parallel, pid and node, plus
         reused=True when an existing server was adopted.
     """
     url = f"http://{host}:{port}"
-    log_path = Path(log_dir or ".") / "ollama-server.log"
-    pull_env = {**os.environ, "OLLAMA_HOST": f"{host}:{port}"}
-
-    # How ollama gets invoked, settled once so `serve` and `pull` cannot end
-    # up disagreeing about which ollama they mean.
-    if container:
-        exe = _container_exec(container_exec)
-        # --nv only where there is a driver to bind: it fails outright on a
-        # CPU-only host, and the message says nothing about GPUs.
-        nv = ["--nv"] if shutil.which("nvidia-smi") else []
-        serve_cmd = [
-            exe,
-            "exec",
-            *nv,
-            "--env",
-            f"OLLAMA_HOST={host}:{port}",
-            "--env",
-            f"OLLAMA_NUM_PARALLEL={num_parallel}",
-            container,
-            "ollama",
-            "serve",
-        ]
-        # The client only has to reach the server, which shares the host's
-        # network namespace, so this one needs neither a GPU nor a parallelism
-        # setting - the server already has both.
-        pull_cmd = [
-            exe,
-            "exec",
-            "--env",
-            f"OLLAMA_HOST={host}:{port}",
-            container,
-            "ollama",
-            "pull",
-            model_name,
-        ]
-    else:
-        serve_cmd = ["ollama", "serve"]
-        pull_cmd = ["ollama", "pull", model_name]
+    log_path = Path(log_dir or ".") / "llama-server.log"
 
     try:
-        requests.get(f"{url}/api/tags", timeout=2).raise_for_status()
-        print(f"Ollama already listening at {url}; reusing it")
-        pid, reused = None, True
+        reused = requests.get(f"{url}/health", timeout=2).status_code == 200
     except requests.exceptions.RequestException:
-        if not container and shutil.which("ollama") is None:
-            raise RuntimeError(
-                f"ollama is not on PATH and nothing answers at {url}. Install "
-                f"it with `curl -fsSL https://ollama.com/install.sh | sh`, "
-                f"serve it from the image instead with "
-                f"container=Setup.OLLAMA_CONTAINER, or pass ollama_url to "
-                f"Setup.LLMConfig if a server runs somewhere else."
+        reused = False
+
+    if reused:
+        print(f"llama.cpp server already listening at {url}; reusing it")
+        pid = None
+    else:
+        if container:
+            exe = _container_exec(container_exec)
+            # --nv only where there is a driver to bind: it fails outright on a
+            # CPU-only host, and the message says nothing about GPUs.
+            nv = ["--nv"] if shutil.which("nvidia-smi") else []
+            args = _llama_server_args(
+                "/app/llama-server", model_name, host, port, num_parallel, ctx_per_slot
+            )
+            serve_cmd = [exe, "exec", *nv, container, *args]
+        else:
+            if shutil.which("llama-server") is None:
+                raise RuntimeError(
+                    f"llama-server is not on PATH and nothing answers at {url}. "
+                    f"Serve it from the image with container=Setup.LLAMACPP_CONTAINER, "
+                    f"or pass base_url to Setup.LLMConfig if a server runs somewhere else."
+                )
+            serve_cmd = _llama_server_args(
+                "llama-server", model_name, host, port, num_parallel, ctx_per_slot
             )
 
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        env = {**pull_env, "OLLAMA_NUM_PARALLEL": str(num_parallel)}
         # start_new_session so the server outlives the notebook kernel: a
-        # restart should not take a loaded 20B model down with it.
+        # restart should not take a loaded model down with it.
         with open(log_path, "ab") as handle:
             proc = subprocess.Popen(
-                serve_cmd, env=env, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True
+                serve_cmd, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True
             )
-        pid, reused = proc.pid, False
-        print(f"Started ollama serve (pid {pid}); log: {log_path}", flush=True)
+        pid = proc.pid
+        print(f"Started llama-server (pid {pid}); log: {log_path}", flush=True)
 
         start = time.time()
         while time.time() - start < timeout_seconds:
             if proc.poll() is not None:
                 raise RuntimeError(
-                    f"ollama serve exited with code {proc.returncode}. Log: {log_path}"
+                    f"llama-server exited with code {proc.returncode}. Log: {log_path}"
                 )
             try:
-                requests.get(f"{url}/api/tags", timeout=2).raise_for_status()
-                break
+                if requests.get(f"{url}/health", timeout=2).status_code == 200:
+                    break
             except requests.exceptions.RequestException:
-                time.sleep(2)
+                pass
+            time.sleep(2)
         else:
             raise TimeoutError(
-                f"Ollama did not answer at {url} within {timeout_seconds}s. Log: {log_path}"
-            )
-
-    held = [
-        m.get("name", "")
-        for m in requests.get(f"{url}/api/tags", timeout=10).json().get("models", [])
-    ]
-    if not any(m == model_name or m.startswith(f"{model_name}:") for m in held):
-        # Streamed to the notebook rather than captured: a multi-gigabyte
-        # download with no output is indistinguishable from a hang.
-        print(f"Pulling {model_name} ...", flush=True)
-        if subprocess.run(pull_cmd, env=pull_env).returncode:
-            raise RuntimeError(
-                f"`ollama pull {model_name}` failed. Check the name against "
-                f"`ollama list` or the model library."
+                f"llama-server did not become ready at {url} within {timeout_seconds}s. "
+                f"Log: {log_path}"
             )
 
     CheckLLMServer(url, model_name)
     return {
         "model_name": model_name,
-        "ollama_url": url,
+        "base_url": url,
         "num_parallel": num_parallel,
         "pid": pid,
         "node": host,
@@ -1632,7 +1610,7 @@ def StopLLMServer(server):
         return
 
     # The process group, not the process: start_new_session made it a leader,
-    # and ollama's model runners are its children.
+    # and any helper processes the server or container runtime spawned.
     try:
         os.killpg(os.getpgid(pid), signal.SIGTERM)
     except ProcessLookupError:
@@ -1644,15 +1622,15 @@ def StopLLMServer(server):
         try:
             os.killpg(os.getpgid(pid), 0)
         except ProcessLookupError:
-            print(f"Stopped ollama (pid {pid})")
+            print(f"Stopped llama-server (pid {pid})")
             return
     os.killpg(os.getpgid(pid), signal.SIGKILL)
-    print(f"Stopped ollama (pid {pid}, needed SIGKILL)")
+    print(f"Stopped llama-server (pid {pid}, needed SIGKILL)")
 
 
 def LLMConfig(
-    model_name="gpt-oss:20b",
-    ollama_url="http://127.0.0.1:12321",
+    model_name="unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
+    base_url="http://127.0.0.1:12321",
     num_parallel=1,
     temperature=0.7,
 ):
@@ -1660,16 +1638,17 @@ def LLMConfig(
     Build a single-LLM config dict for one or all agents.
 
     Args:
-        model_name: Ollama model identifier (e.g., 'gpt-oss:20b').
-        ollama_url: Ollama server endpoint, including scheme and port.
+        model_name: model id the server serves (its --alias).
+        base_url: OpenAI-compatible server endpoint, including scheme and port.
+        num_parallel: agent worker count; match the server's slots.
         temperature: LLM sampling temperature.
 
     Returns:
-        dict with keys 'model_name', 'ollama_url', 'temperature'.
+        dict with keys 'model_name', 'base_url', 'temperature', 'num_parallel'.
     """
     return {
         "model_name": model_name,
-        "ollama_url": ollama_url,
+        "base_url": base_url,
         "temperature": temperature,
         "num_parallel": num_parallel,
     }
