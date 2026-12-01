@@ -77,8 +77,8 @@ def PrepareSingularityImages(ref_dir, include_ollama=True):
         return
 
     singularity_bin = _container_exec()
-    if singularity_bin:
-        # singularity layout: <prefix>/bin/singularity  ->  <prefix>/var/singularity/mnt/session
+    if singularity_bin and Path(singularity_bin).name == "singularity":
+        # SingularityCE conda layout only: <prefix>/bin/singularity  ->  <prefix>/var/singularity/mnt/session
         sing_prefix = Path(singularity_bin).resolve().parent.parent
         session_dir = sing_prefix / "var" / "singularity" / "mnt" / "session"
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -321,7 +321,7 @@ def CheckRequiredTools(need_rna=False, mute=False):
         "bgzip": "conda install -y -c conda-forge -c bioconda htslib",
         "tabix": "conda install -y -c conda-forge -c bioconda htslib",
         "bcftools": "conda install -y -c conda-forge -c bioconda bcftools",
-        "singularity": "conda install -y -c conda-forge singularityce",
+        "apptainer/singularity": "conda install -y -c conda-forge apptainer",
     }
     # FRASER 2.0; installing it also pulls OUTRIDER in as a dependency.
     fraser_install = "conda install -y -c conda-forge -c bioconda 'bioconductor-fraser>=2.2'"
@@ -336,7 +336,8 @@ def CheckRequiredTools(need_rna=False, mute=False):
         print("=== DNA tools ===")
     dna_missing = {}
     for tool, cmd in dna_tools.items():
-        path = shutil.which(tool)
+        # "apptainer/singularity" passes if either binary is found.
+        path = next(filter(None, map(shutil.which, tool.split("/"))), None)
         if path is None:
             dna_missing[tool] = cmd
             if not mute:
@@ -1224,22 +1225,23 @@ def _login_env(*modules):
 
 def _container_exec(container_exec=None):
     """
-    The singularity or apptainer binary used to run OLLAMA_CONTAINER.
+    Resolve the container binary (apptainer, else singularity) used to run
+    OLLAMA_CONTAINER.
 
     Falls back to a login shell when the kernel cannot see one, since
-    `module load singularity` is a shell function the kernel never ran.
+    `module load apptainer` is a shell function the kernel never ran.
     """
     if container_exec:
         return container_exec
-    search = _login_env("singularity").get("PATH", os.environ.get("PATH", ""))
-    for name in ("singularity", "apptainer"):
+    search = _login_env("apptainer", "singularity").get("PATH", os.environ.get("PATH", ""))
+    for name in ("apptainer", "singularity"):
         found = shutil.which(name, path=search)
         if found:
             return found
     raise RuntimeError(
-        "No singularity or apptainer, in this environment or in a login "
-        "shell. Pass container_exec='/path/to/singularity'; "
-        "`which singularity` in a terminal gives the path."
+        "No apptainer or singularity, in this environment or in a login "
+        "shell. Pass container_exec='/path/to/apptainer'; "
+        "`which apptainer` in a terminal gives the path."
     )
 
 
@@ -1291,11 +1293,14 @@ def LaunchLLMServer(
             f"Setup.LaunchLocalLLMServer(container=Setup.OLLAMA_CONTAINER)."
         )
 
-    singularity_bin = shutil.which("singularity", path=search)
+    try:
+        singularity_bin = _container_exec()
+    except RuntimeError:
+        singularity_bin = None
     if singularity_bin is None:
         raise RuntimeError(
-            f"No singularity in this environment or in a login shell; the "
-            f"batch script needs it to run {OLLAMA_CONTAINER}."
+            f"No apptainer or singularity in this environment or in a login "
+            f"shell; the batch script needs it to run {OLLAMA_CONTAINER}."
         )
 
     nodelist_line = f"#SBATCH --nodelist={nodelist}" if nodelist else ""

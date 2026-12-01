@@ -38,6 +38,7 @@ from ._lib._join_phrank_worker import run_join_phrank_parallel
 from ._lib._merge_worker import run_merge_parallel
 from ._lib._phrank_worker import run_phrank_parallel
 from ._lib._tier_worker import run_annotate_tier_parallel
+from .Setup import _container_exec
 
 
 def ENSURE_BGZIP_VCF(vcf_path, sample_id, work_dir, overwrite=False):
@@ -1382,7 +1383,7 @@ def ANNOTATE_BY_VEP(
         bind_args.extend(["--bind", f"{p}:{p}"])
 
     vep_cmd = [
-        "singularity",
+        _container_exec(),
         "exec",
         *bind_args,
         str(sif_path),
