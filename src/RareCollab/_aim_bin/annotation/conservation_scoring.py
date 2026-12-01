@@ -1,10 +1,8 @@
 ## UPDATE
 #     Changes made by Chaozhong noted as #CL
 
-from annotation.variant_models import *
-import numpy as np
-import time
-import re
+
+from annotation.variant_models import *  # noqa: F403
 
 
 def getConservationScore(varObj, diseaseInh):
@@ -19,10 +17,10 @@ def getConservationScore(varObj, diseaseInh):
     # print('in conservation score call')
     # create conservation scores
     # set up thresholds
-    gnomadGFreqCut = 0.01  # genome g
-    gnomadEFreqCut = 0.01  # exome e
+    gnomadGFreqCut = 0.01  # genome g  # noqa: F841
+    gnomadEFreqCut = 0.01  # exome e  # noqa: F841
     # GERP ranges
-    gerpPPCut = 4
+    gerpPPCut = 4  # noqa: F841
     # LRT cut
     # phylo cut
 

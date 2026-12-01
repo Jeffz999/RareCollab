@@ -7,13 +7,13 @@ Provides Process-safe (i.e. picklable, module-level) versions of:
   - run_annotate_tier_parallel     (orchestrator using ProcessPoolExecutor)
 """
 
-from tqdm import tqdm
-from pathlib import Path
+import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import multiprocessing as mp
+from tqdm import tqdm
 
 _TIER_WORKER_RESOURCES = None
 
@@ -22,6 +22,7 @@ def _init_tier_worker(references, ref_ver):
     """ProcessPoolExecutor initializer: load omim_inh_df once per worker."""
     global _TIER_WORKER_RESOURCES
     import pandas as pd
+
     inh_path = references.ref_var_tier_dir / ref_ver / "genemap2.Inh.F.txt"
     omim_inh_df = pd.read_csv(inh_path, sep="\t")
     _TIER_WORKER_RESOURCES = {"omim_inh_df": omim_inh_df}
@@ -71,7 +72,15 @@ def _assign_gene_tiers(g_df, gene):
     no_m = int((impact_max_for_ar == 3).sum())
     no_l = int((impact_max_for_ar == 2).sum())
 
-    return g_df.assign(Gene=gene, TierAD=tier_ad, TierAR=tier_ar, No_Var_HM=no_hm, No_Var_H=no_h, No_Var_M=no_m, No_Var_L=no_l)
+    return g_df.assign(
+        Gene=gene,
+        TierAD=tier_ad,
+        TierAR=tier_ar,
+        No_Var_HM=no_hm,
+        No_Var_H=no_h,
+        No_Var_M=no_m,
+        No_Var_L=no_l,
+    )
 
 
 def _recount_per_gene(g_df, gene):
@@ -80,11 +89,18 @@ def _recount_per_gene(g_df, gene):
         extra = g_df[g_df["GT"] == "1/1"]
         g_df2 = pd.concat([g_df, extra], ignore_index=True)
     impact_max = g_df2["IMPACT.max"].to_numpy()
-    return g_df.assign(Gene=gene, No_Var_HM=int((impact_max >= 3).sum()), No_Var_H=int((impact_max == 4).sum()),
-                       No_Var_M=int((impact_max == 3).sum()), No_Var_L=int((impact_max == 2).sum()))
+    return g_df.assign(
+        Gene=gene,
+        No_Var_HM=int((impact_max >= 3).sum()),
+        No_Var_H=int((impact_max == 4).sum()),
+        No_Var_M=int((impact_max == 3).sum()),
+        No_Var_L=int((impact_max == 2).sum()),
+    )
 
-def ANNOTATE_TIER(scores_csv_path, sample_id, work_dir, references, ref_ver,
-                  omim_inh_df=None, overwrite=True):
+
+def ANNOTATE_TIER(
+    scores_csv_path, sample_id, work_dir, references, ref_ver, omim_inh_df=None, overwrite=True
+):
     """
     Direct port of AIM's VarTierDiseaseDBFalse.R (no R/container needed).
 
@@ -114,8 +130,8 @@ def ANNOTATE_TIER(scores_csv_path, sample_id, work_dir, references, ref_ver,
     if not scores_csv_path.exists():
         raise FileNotFoundError(f"Scores CSV not found: {scores_csv_path}")
 
-    scores_basename = scores_csv_path.name[:-len(".csv")]  # "chr1.vep_scores"
-    chr_label = scores_basename.replace(".vep_scores", "")  # "chr1"
+    scores_basename = scores_csv_path.name[: -len(".csv")]  # "chr1.vep_scores"
+    chr_label = scores_basename.replace(".vep_scores", "")  # "chr1"  # noqa: F841
     tier_basename = scores_basename.replace("_scores", "")  # "chr1.vep"
 
     sample_dir = work_dir / "features" / sample_id
@@ -137,14 +153,22 @@ def ANNOTATE_TIER(scores_csv_path, sample_id, work_dir, references, ref_ver,
     # STEP 0: Load scores.csv, keep 13 columns, clean varId
     # =========================================================================
     anno_columns = [
-        "varId", "zyg", "geneSymbol", "geneEnsId",
-        "gnomadAF", "gnomadAFg",
-        "omimSymptomSimScore", "hgmdSymptomSimScore",
-        "IMPACT", "Consequence", "hgmdVarFound", "clinvarSignDesc",
+        "varId",
+        "zyg",
+        "geneSymbol",
+        "geneEnsId",
+        "gnomadAF",
+        "gnomadAFg",
+        "omimSymptomSimScore",
+        "hgmdSymptomSimScore",
+        "IMPACT",
+        "Consequence",
+        "hgmdVarFound",
+        "clinvarSignDesc",
         "spliceAImax",
     ]
 
-    anno_orig = pd.read_csv(scores_csv_path, low_memory = False)
+    anno_orig = pd.read_csv(scores_csv_path, low_memory=False)
     anno = anno_orig[anno_columns].copy()
 
     # Strip "_-..." (intergenic) and "_E..." (transcript) suffixes from varId.
@@ -153,12 +177,14 @@ def ANNOTATE_TIER(scores_csv_path, sample_id, work_dir, references, ref_ver,
     anno["varId"] = anno["varId"].str.split("_E", n=1).str[0]
 
     # Rename to match R's VEP-style column names
-    anno = anno.rename(columns={
-        "varId": "Uploaded_variation",
-        "zyg": "GT",
-        "geneSymbol": "SYMBOL",
-        "geneEnsId": "Gene",
-    })
+    anno = anno.rename(
+        columns={
+            "varId": "Uploaded_variation",
+            "zyg": "GT",
+            "geneSymbol": "SYMBOL",
+            "geneEnsId": "Gene",
+        }
+    )
 
     # =========================================================================
     # STEP 1: filter rows where Gene != "-" and dedup
@@ -192,7 +218,7 @@ def ANNOTATE_TIER(scores_csv_path, sample_id, work_dir, references, ref_ver,
     # Only the rows with NaN TierAD (i.e. NOT GeneTier4) are processed further.
     # =========================================================================
     idx_run_tier = anno["TierAD"].isna()
-    var_run_tier = set(anno.loc[idx_run_tier, "Uploaded_variation"])
+    var_run_tier = set(anno.loc[idx_run_tier, "Uploaded_variation"])  # noqa: F841
     parse_var_no_tier = (~idx_run_tier).any()
     if parse_var_no_tier:
         var_no_tier = set(anno.loc[~idx_run_tier, "Uploaded_variation"])
@@ -200,18 +226,28 @@ def ANNOTATE_TIER(scores_csv_path, sample_id, work_dir, references, ref_ver,
     anno_f1 = anno[idx_run_tier].copy()
 
     # Per (variant, gene): IMPACT.max = max IMPACT.no among transcripts
-    anno_f1["IMPACT.max"] = anno_f1.groupby(
-        ["Uploaded_variation", "Gene"]
-    )["IMPACT.no"].transform("max")
+    anno_f1["IMPACT.max"] = anno_f1.groupby(["Uploaded_variation", "Gene"])["IMPACT.no"].transform(
+        "max"
+    )
 
     # Note: rareVar/intronicVar/rareIntronicVar block in R computes a set but
     # never uses it later. We omit it (same effect as STEP 6 bug — code is dead).
 
-    vep_f2 = anno_f1[[
-        "Uploaded_variation", "SYMBOL", "Gene", "GT",
-        "IMPACT.max",
-        "omimSymptomSimScore", "hgmdSymptomSimScore",
-    ]].drop_duplicates().reset_index(drop=True)
+    vep_f2 = (
+        anno_f1[
+            [
+                "Uploaded_variation",
+                "SYMBOL",
+                "Gene",
+                "GT",
+                "IMPACT.max",
+                "omimSymptomSimScore",
+                "hgmdSymptomSimScore",
+            ]
+        ]
+        .drop_duplicates()
+        .reset_index(drop=True)
+    )
 
     # =========================================================================
     # STEP 3 + 4: assign TierAD / TierAR per gene
@@ -236,11 +272,21 @@ def ANNOTATE_TIER(scores_csv_path, sample_id, work_dir, references, ref_ver,
     vep_tier_part1["TierAR.adj"] = vep_tier_part1["TierAR"]
 
     # Reorder columns to match R's VEP.Tier.part1
-    vep_tier_part1 = vep_tier_part1[[
-        "Uploaded_variation", "Gene", "GT", "IMPACT.max",
-        "TierAD", "TierAR", "TierAR.adj",
-        "No_Var_HM", "No_Var_H", "No_Var_M", "No_Var_L",
-    ]]
+    vep_tier_part1 = vep_tier_part1[
+        [
+            "Uploaded_variation",
+            "Gene",
+            "GT",
+            "IMPACT.max",
+            "TierAD",
+            "TierAR",
+            "TierAR.adj",
+            "No_Var_HM",
+            "No_Var_H",
+            "No_Var_M",
+            "No_Var_L",
+        ]
+    ]
 
     # =========================================================================
     # STEP 5: add Var.NoTier (GeneTier4 rows) back
@@ -301,7 +347,9 @@ def ANNOTATE_TIER(scores_csv_path, sample_id, work_dir, references, ref_ver,
     inh.columns = ["Gene"] + list(inh.columns[1:])  # rename col 1 to Gene
 
     vep_tier_winh = vep_tier_final.merge(
-        inh, on="Gene", how="left",
+        inh,
+        on="Gene",
+        how="left",
     )
     vep_tier_winh["dominant"] = vep_tier_winh["dominant"].fillna(0).astype(int)
     vep_tier_winh["recessive"] = vep_tier_winh["recessive"].fillna(0).astype(int)
@@ -314,19 +362,31 @@ def ANNOTATE_TIER(scores_csv_path, sample_id, work_dir, references, ref_ver,
     ).astype(int)
 
     # Rename our snake_case No_Var_* back to R's dot-style No.Var.*
-    vep_tier_winh = vep_tier_winh.rename(columns={
-        "No_Var_HM": "No.Var.HM",
-        "No_Var_H": "No.Var.H",
-        "No_Var_M": "No.Var.M",
-        "No_Var_L": "No.Var.L",
-    })
+    vep_tier_winh = vep_tier_winh.rename(
+        columns={
+            "No_Var_HM": "No.Var.HM",
+            "No_Var_H": "No.Var.H",
+            "No_Var_M": "No.Var.M",
+            "No_Var_L": "No.Var.L",
+        }
+    )
 
     # Final column order: matches the R baseline you showed
     final_cols = [
-        "Gene", "Uploaded_variation", "IMPACT.from.Tier",
-        "TierAD", "TierAR", "TierAR.adj",
-        "No.Var.HM", "No.Var.H", "No.Var.M", "No.Var.L",
-        "dominant", "recessive", "AD.matched", "AR.matched",
+        "Gene",
+        "Uploaded_variation",
+        "IMPACT.from.Tier",
+        "TierAD",
+        "TierAR",
+        "TierAR.adj",
+        "No.Var.HM",
+        "No.Var.H",
+        "No.Var.M",
+        "No.Var.L",
+        "dominant",
+        "recessive",
+        "AD.matched",
+        "AR.matched",
     ]
     vep_tier_winh = vep_tier_winh[final_cols]
 
@@ -344,22 +404,27 @@ def _is_num_ge(value, threshold):
     which is often '-' for missing."""
     try:
         return float(value) >= threshold
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return False
 
-def _annotate_tier_worker_run(scores_csv, sample_id, work_dir, references,
-                              ref_ver, overwrite):
+
+def _annotate_tier_worker_run(scores_csv, sample_id, work_dir, references, ref_ver, overwrite):
     """Worker entry point: dispatch ANNOTATE_TIER with cached omim_inh_df."""
     res = _TIER_WORKER_RESOURCES
     return ANNOTATE_TIER(
-        scores_csv, sample_id, work_dir, references, ref_ver,
+        scores_csv,
+        sample_id,
+        work_dir,
+        references,
+        ref_ver,
         omim_inh_df=res["omim_inh_df"],
         overwrite=overwrite,
     )
 
 
-def run_annotate_tier_parallel(samplesheet, work_dir, references, ref_ver,
-                               max_workers, overwrite=True):
+def run_annotate_tier_parallel(
+    samplesheet, work_dir, references, ref_ver, max_workers, overwrite=True
+):
     """
     Run ANNOTATE_TIER in parallel across (sample, chr) tasks using
     ProcessPoolExecutor. Each worker process loads omim_inh_df ONCE via
@@ -367,8 +432,6 @@ def run_annotate_tier_parallel(samplesheet, work_dir, references, ref_ver,
 
     Returns: dict[row_index -> sorted list of output paths]
     """
-    from concurrent.futures import ProcessPoolExecutor, as_completed
-    from tqdm import tqdm
 
     tasks = []
     tier_results = {}
@@ -384,15 +447,21 @@ def run_annotate_tier_parallel(samplesheet, work_dir, references, ref_ver,
             for scores_csv in row.scores_csv_paths:
                 future = ex.submit(
                     _annotate_tier_worker_run,
-                    scores_csv, row.sampleID, work_dir, references, ref_ver,
+                    scores_csv,
+                    row.sampleID,
+                    work_dir,
+                    references,
+                    ref_ver,
                     overwrite,
                 )
-                tasks.append({
-                    "index": row.Index,
-                    "sampleID": row.sampleID,
-                    "scores_csv": scores_csv,
-                    "future": future,
-                })
+                tasks.append(
+                    {
+                        "index": row.Index,
+                        "sampleID": row.sampleID,
+                        "scores_csv": scores_csv,
+                        "future": future,
+                    }
+                )
 
         with tqdm(total=len(tasks), desc="ANNOTATE TIER") as pbar:
             future_to_task = {t["future"]: t for t in tasks}

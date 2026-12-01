@@ -1,8 +1,5 @@
-from typing import Optional
-
 import numpy as np
 import pandas as pd
-
 from annotation.annotation_pipeline import getAnnotateInfoRows_3
 
 
@@ -12,7 +9,7 @@ def _add_dgv_annotations(annotate_info_df: pd.DataFrame, dgv_df: pd.DataFrame) -
     for each variant, find the first DGV record (in dgv_df row order) where
     Chr matches AND Start <= variant.start AND Stop >= variant.stop.
     """
-    #print("=== USING VECTORIZED DGV ANNOTATION (NEW VERSION) ===")
+    # print("=== USING VECTORIZED DGV ANNOTATION (NEW VERSION) ===")
     if dgv_df.empty:
         return annotate_info_df
 
@@ -53,9 +50,8 @@ def _add_dgv_annotations(annotate_info_df: pd.DataFrame, dgv_df: pd.DataFrame) -
         var_stop_sub = stop_arr[var_idx]
 
         # Vectorized contain check: (n_var, n_dgv) bool matrix.
-        contain_mask = (
-            (dgv_start[None, :] <= var_start_sub[:, None])
-            & (dgv_stop[None, :] >= var_stop_sub[:, None])
+        contain_mask = (dgv_start[None, :] <= var_start_sub[:, None]) & (
+            dgv_stop[None, :] >= var_stop_sub[:, None]
         )
         has_match = contain_mask.any(axis=1)
         # argmax returns the index of the first True (or 0 if all False).

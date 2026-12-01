@@ -20,14 +20,14 @@ contain the variant.
 """
 
 import gzip
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
-import multiprocessing as mp
-
-from tqdm import tqdm
-from pathlib import Path
 from phrank import Phrank
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from tqdm import tqdm
 
 # ----------------------------------------------------------------------
 # Worker-local cache: each ProcessPoolExecutor worker process loads these
@@ -43,12 +43,15 @@ def _init_worker(references):
     _WORKER_RESOURCES = prepare_phrank_resources(references)
 
 
-def _phrank_worker_run(final_vcf_path, hpo_path, sample_id, work_dir,
-                       references, overwrite):
+def _phrank_worker_run(final_vcf_path, hpo_path, sample_id, work_dir, references, overwrite):
     """Worker entry point: dispatches to PHRANK_SCORING with cached resources."""
     res = _WORKER_RESOURCES
     return PHRANK_SCORING(
-        final_vcf_path, hpo_path, sample_id, work_dir, references,
+        final_vcf_path,
+        hpo_path,
+        sample_id,
+        work_dir,
+        references,
         res["interval_lookup"],
         res["ensembl_to_symbol"],
         res["symbol_to_ensembl"],
@@ -126,8 +129,11 @@ def _load_loc_maps(loc_file):
     Strips "chr" prefix from chrom values so they match VCF-style chrom IDs.
     """
     df = pd.read_csv(
-        loc_file, sep="\t", header=None,
-        names=["gene", "chrom", "start", "end"], low_memory=False,
+        loc_file,
+        sep="\t",
+        header=None,
+        names=["gene", "chrom", "start", "end"],
+        low_memory=False,
     )
     df = df[~df["gene"].astype(str).str.contains(r"\.", regex=True)]
     df["chrom"] = df["chrom"].astype(str).str.replace(r"^chr", "", regex=True)
@@ -171,6 +177,7 @@ def prepare_phrank_resources(references):
         "phrank_instance": phrank_instance,
     }
 
+
 def phrank_output(sample_id, work_dir):
     """
     Where PHRANK_SCORING's output lands for one sample.
@@ -178,12 +185,21 @@ def phrank_output(sample_id, work_dir):
     Shared with the parallel dispatcher so it can tell what is already done
     without opening a process pool.
     """
-    return (Path(work_dir) / "process_vcf" / str(sample_id)
-            / f"{sample_id}.phrank.txt")
+    return Path(work_dir) / "process_vcf" / str(sample_id) / f"{sample_id}.phrank.txt"
 
-def PHRANK_SCORING(final_vcf_path, hpo_path, sample_id, work_dir, references,
-                   interval_lookup=None, ensembl_to_symbol=None,
-                   symbol_to_ensembl=None, phrank_instance=None, overwrite=True):
+
+def PHRANK_SCORING(
+    final_vcf_path,
+    hpo_path,
+    sample_id,
+    work_dir,
+    references,
+    interval_lookup=None,
+    ensembl_to_symbol=None,
+    symbol_to_ensembl=None,
+    phrank_instance=None,
+    overwrite=True,
+):
     """
     Compute phrank scores: per-gene ranking based on phenotype similarity
     between patient's HPO terms and disease-gene associations.
@@ -258,8 +274,9 @@ def PHRANK_SCORING(final_vcf_path, hpo_path, sample_id, work_dir, references,
         variant_ensembl_ids.update(_find_overlapping_genes(interval_lookup, chrom, pos))
 
     # STEP 3: symbol round-trip (matches Nextflow bash double join)
-    symbols_hit = {ensembl_to_symbol[eid] for eid in variant_ensembl_ids
-                   if eid in ensembl_to_symbol}
+    symbols_hit = {
+        ensembl_to_symbol[eid] for eid in variant_ensembl_ids if eid in ensembl_to_symbol
+    }
     unique_ensembl_ids = set()
     for s in symbols_hit:
         unique_ensembl_ids.update(symbol_to_ensembl[s])
@@ -285,8 +302,7 @@ def PHRANK_SCORING(final_vcf_path, hpo_path, sample_id, work_dir, references,
 # ----------------------------------------------------------------------
 # Parallel orchestrator
 # ----------------------------------------------------------------------
-def run_phrank_parallel(samplesheet, work_dir, references, max_workers,
-                        overwrite=True):
+def run_phrank_parallel(samplesheet, work_dir, references, max_workers, overwrite=True):
     """
     Run PHRANK_SCORING in parallel across samples using ProcessPoolExecutor.
 
@@ -312,8 +328,7 @@ def run_phrank_parallel(samplesheet, work_dir, references, max_workers,
         print(f"PHRANK SCORING: all {len(phrank_results)} sample(s) already computed.")
         return phrank_results
     if phrank_results:
-        print(f"PHRANK SCORING: {len(phrank_results)} sample(s) cached, "
-              f"{len(pending)} to compute.")
+        print(f"PHRANK SCORING: {len(phrank_results)} sample(s) cached, {len(pending)} to compute.")
 
     with ProcessPoolExecutor(
         max_workers=min(max_workers, len(pending)),

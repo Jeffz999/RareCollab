@@ -1,6 +1,4 @@
 #!/usr/bin/env python
-# coding: utf-8
-import pandas as pd
 import numpy as np
 
 
@@ -104,7 +102,7 @@ def omimCurate(vardf):
         omimVarFound
 
     """
-    #print("\nIn OMIM curation now...")
+    # print("\nIn OMIM curation now...")
 
     # change omimSymptomSimScore according to wether gene found in OMIM database to avoid info leaking
     zero_score_bool = vardf["omimGeneFound"] == 0
@@ -146,7 +144,7 @@ def hgmdCurate(vardf):
         hgmdVarFound
 
     """
-    #print("\nIn HGMD curation now...")
+    # print("\nIn HGMD curation now...")
 
     # change hgmdSymptomSimScore according to wether gene found in HGMD database to avoid info leaking
     zero_score_bool = vardf["hgmdGeneFound"] == 0
@@ -194,7 +192,7 @@ def clinvarCurate(vardf):
         clinvarSignDesc
 
     """
-    #print("\nIn ClinVar curation now...")
+    # print("\nIn ClinVar curation now...")
 
     # change clinVarSymMatchFlag
     vardf.loc[vardf["clinVarGeneFound"] == 0, "clinVarVarFound"] = 0
@@ -258,9 +256,7 @@ def clinvarCurate(vardf):
     path_bool = vardf["clinvarSignDesc"].isin(pathList)
     bngn_bool = vardf["clinvarSignDesc"].isin(benignList)
 
-    high_bool = (
-        (vardf["hgmdVarFound"] == 1) & path_bool & (vardf["hgmdSymMatchFlag"] == 1)
-    )
+    high_bool = (vardf["hgmdVarFound"] == 1) & path_bool & (vardf["hgmdSymMatchFlag"] == 1)
     medi_bool = (
         ((vardf["hgmdVarFound"] == 1) & path_bool & (vardf["hgmdSymMatchFlag"] == 0))
         | (

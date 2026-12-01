@@ -38,8 +38,7 @@ def analysis_subdir(root, analysis_name):
     # the plain-name test below and would otherwise resolve outside the work
     # directory. A leading underscore is reserved for _cohort and friends.
     if name in (".", "..") or name.startswith("_") or name != Path(name).name:
-        raise ValueError(
-            f"analysis_name must be a plain folder name, not {analysis_name!r}")
+        raise ValueError(f"analysis_name must be a plain folder name, not {analysis_name!r}")
     return Path(root) / name
 
 

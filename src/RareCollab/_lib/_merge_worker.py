@@ -14,14 +14,14 @@ Outputs <sample>.matrix.txt: the prediction-ready feature matrix.
 Uses ProcessPoolExecutor across samples (5 samples → 5 workers).
 """
 
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
-import multiprocessing as mp
-
-from tqdm import tqdm
 from scipy import stats
-from pathlib import Path
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from tqdm import tqdm
 
 # ----------------------------------------------------------------------
 # Worker-local cache
@@ -35,18 +35,25 @@ def _init_merge_worker(references, ref_ver):
     _MERGE_WORKER_RESOURCES = prepare_merge_resources(references, ref_ver)
 
 
-def _merge_worker_run(sample_id, tier_paths, score_paths, phrank_path,
-                      work_dir, references, ref_ver, overwrite):
+def _merge_worker_run(
+    sample_id, tier_paths, score_paths, phrank_path, work_dir, references, ref_ver, overwrite
+):
     res = _MERGE_WORKER_RESOURCES
     return MERGE_SCORES_BY_CHROMOSOME(
-        sample_id, tier_paths, score_paths, phrank_path,
-        work_dir, references, ref_ver,
+        sample_id,
+        tier_paths,
+        score_paths,
+        phrank_path,
+        work_dir,
+        references,
+        ref_ver,
         feature_stats=res["feature_stats"],
         net_norm=res["net_norm"],
         cor_gene_id=res["cor_gene_id"],
         simple_repeats_by_chrom=res["simple_repeats_by_chrom"],
         overwrite=overwrite,
     )
+
 
 # ----------------------------------------------------------------------
 # Resource prep
@@ -80,9 +87,14 @@ def _load_simple_repeats(bed_path):
     Load simple-repeats BED into per-chrom sorted (start, end) arrays.
     Enables O(log n) interval lookup per query, replacing bedtools.
     """
-    bed = pd.read_csv(bed_path, sep="\t", header=None,
-                      names=["chrom", "start", "end"],
-                      usecols=[0, 1, 2], dtype={"chrom": str, "start": int, "end": int})
+    bed = pd.read_csv(
+        bed_path,
+        sep="\t",
+        header=None,
+        names=["chrom", "start", "end"],
+        usecols=[0, 1, 2],
+        dtype={"chrom": str, "start": int, "end": int},
+    )
     out = {}
     for chrom, group in bed.groupby("chrom", sort=False):
         sorted_g = group.sort_values("start", kind="stable")
@@ -128,12 +140,9 @@ def _diffuse_sample(sample_id, anno_df, phrank_path, net_norm, cor_gene_id):
     phrank = phrank.dropna(subset=["Ensembl_Gene_ID"])
     # Keep highest score per gene, preserve original order
     phrank = (
-        phrank.sort_values("Score", ascending=False)
-        .drop_duplicates("Ensembl_Gene_ID")
-        .sort_index()
+        phrank.sort_values("Score", ascending=False).drop_duplicates("Ensembl_Gene_ID").sort_index()
     )
-    simi = phrank.rename({0: "Ensembl_Gene_ID", "Score": "Similarity_Score"},
-                         axis="columns")
+    simi = phrank.rename({0: "Ensembl_Gene_ID", "Score": "Similarity_Score"}, axis="columns")
 
     m12_df = anno_df
     m12_genes = [g for g in m12_df["geneEnsId"].tolist() if "ENSG" in g]
@@ -144,8 +153,7 @@ def _diffuse_sample(sample_id, anno_df, phrank_path, net_norm, cor_gene_id):
     m12_wsimi_wocor_df = simi[simi["Ensembl_Gene_ID"].isin(m12_wsimi_wocor)]
 
     # Set initial heat Y: cor_gene_id joined with similarity score, NaN -> 0
-    Y = cor_gene_id.merge(simi, left_on="ID", right_on="Ensembl_Gene_ID",
-                          how="left")
+    Y = cor_gene_id.merge(simi, left_on="ID", right_on="Ensembl_Gene_ID", how="left")
     Y = Y[["ID", "Similarity_Score"]].fillna(0)
     Y.set_index("ID", inplace=True)
 
@@ -160,12 +168,9 @@ def _diffuse_sample(sample_id, anno_df, phrank_path, net_norm, cor_gene_id):
 
     # Combine diffusion + similarity for genes in m12
     diff_in_m12 = diff_w_gene_id[diff_w_gene_id["GeneID"].isin(m12_genes)]
-    wsimi_renamed = m12_wsimi_wocor_df.rename(
-        columns={"Similarity_Score": "Final_Heat"}
-    )
+    wsimi_renamed = m12_wsimi_wocor_df.rename(columns={"Similarity_Score": "Final_Heat"})
     diff_renamed = diff_in_m12.rename(columns={"GeneID": "Ensembl_Gene_ID"})
-    final_heat = pd.concat([wsimi_renamed, diff_renamed], ignore_index=True,
-                           sort=True)
+    final_heat = pd.concat([wsimi_renamed, diff_renamed], ignore_index=True, sort=True)
     final_heat = final_heat.sort_values(by="Final_Heat", ascending=False)
     final_heat_indexed = final_heat.set_index("Ensembl_Gene_ID")
 
@@ -188,8 +193,7 @@ def _diffuse_sample(sample_id, anno_df, phrank_path, net_norm, cor_gene_id):
     m12_df = m12_df.copy()
     m12_df["diffuse_Phrank_STRING"] = scores
     m12_df = m12_df.drop_duplicates(subset=["varId"])
-    m12_df = m12_df[["varId", "diffuse_Phrank_STRING"]].set_index("varId",
-                                                                  drop=True)
+    m12_df = m12_df[["varId", "diffuse_Phrank_STRING"]].set_index("varId", drop=True)
     return m12_df
 
 
@@ -248,18 +252,26 @@ def merge_outputs(sample_id, work_dir):
     without opening a process pool.
     """
     sample_dir = Path(work_dir) / "merged" / str(sample_id)
-    return (sample_dir / f"{sample_id}.matrix.txt",
-            sample_dir / f"{sample_id}.scores.txt.gz")
+    return (sample_dir / f"{sample_id}.matrix.txt", sample_dir / f"{sample_id}.scores.txt.gz")
+
 
 # ----------------------------------------------------------------------
 # Main: per-sample merge pipeline
 # ----------------------------------------------------------------------
-def MERGE_SCORES_BY_CHROMOSOME(sample_id, tier_paths, score_paths, phrank_path,
-                                work_dir, references, ref_ver,
-                                feature_stats=None, net_norm=None,
-                                cor_gene_id=None,
-                                simple_repeats_by_chrom=None,
-                                overwrite=True):
+def MERGE_SCORES_BY_CHROMOSOME(
+    sample_id,
+    tier_paths,
+    score_paths,
+    phrank_path,
+    work_dir,
+    references,
+    ref_ver,
+    feature_stats=None,
+    net_norm=None,
+    cor_gene_id=None,
+    simple_repeats_by_chrom=None,
+    overwrite=True,
+):
     """
     Per-sample merge: concat 24 chr Tier + scores, run mod5 diffusion,
     feature engineering, simple repeat annotation, write <sample>.matrix.txt.
@@ -280,8 +292,7 @@ def MERGE_SCORES_BY_CHROMOSOME(sample_id, tier_paths, score_paths, phrank_path,
         }
 
     # Lazy-load shared resources if not provided
-    if any(x is None for x in [feature_stats, net_norm, cor_gene_id,
-                                simple_repeats_by_chrom]):
+    if any(x is None for x in [feature_stats, net_norm, cor_gene_id, simple_repeats_by_chrom]):
         res = prepare_merge_resources(references, ref_ver)
         feature_stats = res["feature_stats"]
         net_norm = res["net_norm"]
@@ -305,14 +316,13 @@ def MERGE_SCORES_BY_CHROMOSOME(sample_id, tier_paths, score_paths, phrank_path,
     # drop it if present (it's just row numbers and is meaningless after concat).
     if merged.columns[0].startswith("Unnamed"):
         merged = merged.drop(columns=merged.columns[0])
-    
+
     merged.to_csv(scores_long_path, sep="\t", index=False, compression="gzip")
 
     # ---- STEP 3: mod5 diffusion (phrank → diffuse_Phrank_STRING) ----
-    phrank_empty = (Path(phrank_path).stat().st_size == 0)
+    phrank_empty = Path(phrank_path).stat().st_size == 0
     if not phrank_empty:
-        mod5 = _diffuse_sample(sample_id, merged, phrank_path, net_norm,
-                                cor_gene_id)
+        mod5 = _diffuse_sample(sample_id, merged, phrank_path, net_norm, cor_gene_id)
         if mod5 is None:
             phrank_empty = True
 
@@ -323,8 +333,7 @@ def MERGE_SCORES_BY_CHROMOSOME(sample_id, tier_paths, score_paths, phrank_path,
     if phrank_empty:
         iff.insert(loc=0, column="diffuse_Phrank_STRING", value=0)
     else:
-        iff.insert(loc=0, column="diffuse_Phrank_STRING",
-                   value=mod5["diffuse_Phrank_STRING"])
+        iff.insert(loc=0, column="diffuse_Phrank_STRING", value=mod5["diffuse_Phrank_STRING"])
 
     # ---- STEP 5: remove chr 26 (AIM: locations on unmapped contigs) ----
     iff = iff.loc[~iff.index.str.startswith("26")]
@@ -336,9 +345,9 @@ def MERGE_SCORES_BY_CHROMOSOME(sample_id, tier_paths, score_paths, phrank_path,
     # ---- Write ----
     iff.to_csv(output_path, sep="\t")
     return {
-    "matrix_txt_path": str(output_path),
-    "scores_long_path": str(scores_long_path),
-}
+        "matrix_txt_path": str(output_path),
+        "scores_long_path": str(scores_long_path),
+    }
 
 
 # ----------------------------------------------------------------------
@@ -353,6 +362,7 @@ def _parse_numeric(val_str, select="min"):
     vals = [float(i) for i in vals]
     return select_method[select](vals)
 
+
 def _split_select(series, pick):
     """
     Reduce each comma-joined score string to a single value.
@@ -365,6 +375,7 @@ def _split_select(series, pick):
     Semantics are unchanged: '-' and '.' are dropped, an entry left with no
     numbers becomes NaN, and `pick` (max or min) chooses among the rest.
     """
+
     def one(value):
         if pd.isna(value):
             return np.nan
@@ -372,6 +383,7 @@ def _split_select(series, pick):
         return pick(scores) if scores else np.nan
 
     return series.map(one)
+
 
 def _feature_engineering(score_file, tier_file, feature_stats):
     """
@@ -382,26 +394,78 @@ def _feature_engineering(score_file, tier_file, feature_stats):
     from AIM source.
     """
     variable_name = [
-        "varId", "varId_dash", "hgmdSymptomScore", "omimSymMatchFlag",
-        "hgmdSymMatchFlag", "clinVarSymMatchFlag", "omimGeneFound",
-        "omimVarFound", "hgmdGeneFound", "hgmdVarFound", "clinVarVarFound",
-        "clinVarGeneFound", "clinvarTotalNumVars", "clinvarNumP",
-        "clinvarNumLP", "clinvarNumLB", "clinvarNumB", "dgvVarFound",
-        "decipherVarFound", "curationScoreHGMD", "curationScoreOMIM",
-        "curationScoreClinVar", "conservationScoreDGV", "omimSymptomSimScore",
-        "hgmdSymptomSimScore", "clin_code", "GERPpp_RS", "gnomadAF",
-        "gnomadAFg", "LRT_score", "LRT_Omega", "phyloP100way_vertebrate",
-        "gnomadGeneZscore", "gnomadGenePLI", "gnomadGeneOELof",
-        "gnomadGeneOELofUpper", "IMPACT", "CADD_phred", "CADD_PHRED",
-        "DANN_score", "REVEL_score", "fathmm_MKL_coding_score",
-        "conservationScoreGnomad", "conservationScoreOELof",
-        "Polyphen2_HDIV_score", "Polyphen2_HVAR_score", "SIFT_score", "zyg",
-        "FATHMM_score", "M_CAP_score", "MutationAssessor_score",
-        "ESP6500_AA_AF", "ESP6500_EA_AF", "hom", "hgmd_rs", "spliceAImax",
-        "clin_PLP_perc", "Consequence", "nc_ClinVar_Exp", "c_ClinVar_Exp",
-        "c_HGMD_Exp", "nc_HGMD_Exp", "nc_isPLP", "nc_isBLB", "c_isPLP",
-        "c_isBLB", "nc_CLNREVSTAT", "c_CLNREVSTAT", "nc_RANKSCORE",
-        "c_RANKSCORE", "CLASS", "phrank",
+        "varId",
+        "varId_dash",
+        "hgmdSymptomScore",
+        "omimSymMatchFlag",
+        "hgmdSymMatchFlag",
+        "clinVarSymMatchFlag",
+        "omimGeneFound",
+        "omimVarFound",
+        "hgmdGeneFound",
+        "hgmdVarFound",
+        "clinVarVarFound",
+        "clinVarGeneFound",
+        "clinvarTotalNumVars",
+        "clinvarNumP",
+        "clinvarNumLP",
+        "clinvarNumLB",
+        "clinvarNumB",
+        "dgvVarFound",
+        "decipherVarFound",
+        "curationScoreHGMD",
+        "curationScoreOMIM",
+        "curationScoreClinVar",
+        "conservationScoreDGV",
+        "omimSymptomSimScore",
+        "hgmdSymptomSimScore",
+        "clin_code",
+        "GERPpp_RS",
+        "gnomadAF",
+        "gnomadAFg",
+        "LRT_score",
+        "LRT_Omega",
+        "phyloP100way_vertebrate",
+        "gnomadGeneZscore",
+        "gnomadGenePLI",
+        "gnomadGeneOELof",
+        "gnomadGeneOELofUpper",
+        "IMPACT",
+        "CADD_phred",
+        "CADD_PHRED",
+        "DANN_score",
+        "REVEL_score",
+        "fathmm_MKL_coding_score",
+        "conservationScoreGnomad",
+        "conservationScoreOELof",
+        "Polyphen2_HDIV_score",
+        "Polyphen2_HVAR_score",
+        "SIFT_score",
+        "zyg",
+        "FATHMM_score",
+        "M_CAP_score",
+        "MutationAssessor_score",
+        "ESP6500_AA_AF",
+        "ESP6500_EA_AF",
+        "hom",
+        "hgmd_rs",
+        "spliceAImax",
+        "clin_PLP_perc",
+        "Consequence",
+        "nc_ClinVar_Exp",
+        "c_ClinVar_Exp",
+        "c_HGMD_Exp",
+        "nc_HGMD_Exp",
+        "nc_isPLP",
+        "nc_isBLB",
+        "c_isPLP",
+        "c_isBLB",
+        "nc_CLNREVSTAT",
+        "c_CLNREVSTAT",
+        "nc_RANKSCORE",
+        "c_RANKSCORE",
+        "CLASS",
+        "phrank",
     ]
 
     patient = score_file.copy()
@@ -409,8 +473,7 @@ def _feature_engineering(score_file, tier_file, feature_stats):
     patient["varId"] = patient["varId"].str.split("_-").str[0]
     patient = patient.fillna("-")
     indel_index = [
-        len(i.split("_")[-1]) != 1 or len(i.split("_")[-2]) != 1
-        for i in patient["varId"].to_list()
+        len(i.split("_")[-1]) != 1 or len(i.split("_")[-2]) != 1 for i in patient["varId"].to_list()
     ]
 
     # --- numeric/categorical conversions (mirroring fillna_tier.py exactly) ---
@@ -429,19 +492,27 @@ def _feature_engineering(score_file, tier_file, feature_stats):
     patient.loc[patient["clinVarSymMatchFlag"] == "-", "clinVarSymMatchFlag"] = 0
     patient["clinVarSymMatchFlag"] = patient["clinVarSymMatchFlag"].astype("float64")
 
-    patient["clinvarNumLP"] = (patient["clinvarNumLP"] + patient["clinvarNumP"]) / patient["clinvarTotalNumVars"]
+    patient["clinvarNumLP"] = (patient["clinvarNumLP"] + patient["clinvarNumP"]) / patient[
+        "clinvarTotalNumVars"
+    ]
     patient["clinvarNumLP"] = patient["clinvarNumLP"].fillna(0.0)
     patient["clinvarNumP"] = patient["clinvarNumP"] / patient["clinvarTotalNumVars"]
     patient["clinvarNumP"] = patient["clinvarNumP"].fillna(0.0)
-    patient["clinvarNumLB"] = (patient["clinvarNumLB"] + patient["clinvarNumB"]) / patient["clinvarTotalNumVars"]
+    patient["clinvarNumLB"] = (patient["clinvarNumLB"] + patient["clinvarNumB"]) / patient[
+        "clinvarTotalNumVars"
+    ]
     patient["clinvarNumLB"] = patient["clinvarNumLB"].fillna(1.0)
     patient["clinvarNumB"] = patient["clinvarNumB"] / patient["clinvarTotalNumVars"]
     patient["clinvarNumB"] = patient["clinvarNumB"].fillna(1.0)
     patient = patient.drop(columns=["clinvarTotalNumVars"])
     variable_name.remove("clinvarTotalNumVars")
 
-    for col in ["curationScoreHGMD", "curationScoreOMIM", "curationScoreClinVar",
-                "conservationScoreDGV"]:
+    for col in [
+        "curationScoreHGMD",
+        "curationScoreOMIM",
+        "curationScoreClinVar",
+        "conservationScoreDGV",
+    ]:
         patient.loc[patient[col] == "Low", col] = 1
         patient.loc[patient[col] == "Medium", col] = 2
         patient.loc[patient[col] == "High", col] = 3
@@ -457,11 +528,17 @@ def _feature_engineering(score_file, tier_file, feature_stats):
     patient["isP/LP"] = 0.0
     patient.loc[patient["clin_code"].str.contains("Benign"), "isB/LB"] = 1
     patient.loc[patient["clin_code"].str.contains("Likely_benign"), "isB/LB"] = 1
-    patient.loc[patient["clin_code"].str.contains("Conflicting_interpretations_of_pathogenicity"), "isB/LB"] = 0
+    patient.loc[
+        patient["clin_code"].str.contains("Conflicting_interpretations_of_pathogenicity"), "isB/LB"
+    ] = 0
     patient.loc[patient["clin_code"].str.contains("Likely_pathogenic"), "isP/LP"] = 1
     patient.loc[patient["clin_code"].str.contains("Pathogenic"), "isP/LP"] = 1
-    patient.loc[patient["clin_code"].str.contains("Conflicting_interpretations_of_pathogenicity"), "isP/LP"] = 0
-    patient.loc[patient["clin_PLP_perc"] != "-", "isP/LP"] = patient.loc[patient["clin_PLP_perc"] != "-", "clin_PLP_perc"].astype("float64")
+    patient.loc[
+        patient["clin_code"].str.contains("Conflicting_interpretations_of_pathogenicity"), "isP/LP"
+    ] = 0
+    patient.loc[patient["clin_PLP_perc"] != "-", "isP/LP"] = patient.loc[
+        patient["clin_PLP_perc"] != "-", "clin_PLP_perc"
+    ].astype("float64")
     variable_name.append("isB/LB")
     variable_name.append("isP/LP")
     variable_name.remove("clin_PLP_perc")
@@ -474,12 +551,16 @@ def _feature_engineering(score_file, tier_file, feature_stats):
             indel_fallback_kind = fallback_kind
         patient.loc[patient[col] == "-", col] = np.nan
         if np.all(pd.isna(patient[col])):
-            patient.loc[(pd.isna(patient[col])) & np.array(indel_index), col] = feature_stats.loc[col, indel_fallback_kind]
+            patient.loc[(pd.isna(patient[col])) & np.array(indel_index), col] = feature_stats.loc[
+                col, indel_fallback_kind
+            ]
             patient.loc[pd.isna(patient[col]), col] = feature_stats.loc[col, fallback_kind]
             patient[col] = patient[col].astype("float64")
         else:
             patient[col] = patient[col].astype("float64")
-            patient.loc[(pd.isna(patient[col])) & np.array(indel_index), col] = patient[col].describe()[indel_fallback_kind]
+            patient.loc[(pd.isna(patient[col])) & np.array(indel_index), col] = patient[
+                col
+            ].describe()[indel_fallback_kind]
             patient.loc[pd.isna(patient[col]), col] = patient[col].describe()[fallback_kind]
 
     _fill_numeric("GERPpp_RS", "min", "mean")
@@ -487,10 +568,16 @@ def _feature_engineering(score_file, tier_file, feature_stats):
     # gnomadAF / gnomadAFg with cross-fill
     gnomad_af = np.array([_parse_numeric(str(i), "min") for i in patient["gnomadAF"]]).astype(float)
     patient["gnomadAF"] = gnomad_af
-    gnomad_afg = np.array([_parse_numeric(str(i), "min") for i in patient["gnomadAFg"]]).astype(float)
+    gnomad_afg = np.array([_parse_numeric(str(i), "min") for i in patient["gnomadAFg"]]).astype(
+        float
+    )
     patient["gnomadAFg"] = gnomad_afg
-    patient.loc[patient["gnomadAFg"].isna(), "gnomadAFg"] = patient.loc[patient["gnomadAFg"].isna(), "gnomadAF"]
-    patient.loc[patient["gnomadAF"].isna(), "gnomadAF"] = patient.loc[patient["gnomadAF"].isna(), "gnomadAFg"]
+    patient.loc[patient["gnomadAFg"].isna(), "gnomadAFg"] = patient.loc[
+        patient["gnomadAFg"].isna(), "gnomadAF"
+    ]
+    patient.loc[patient["gnomadAF"].isna(), "gnomadAF"] = patient.loc[
+        patient["gnomadAF"].isna(), "gnomadAFg"
+    ]
     patient["gnomadAF"] = patient["gnomadAF"].fillna(0.0)
     patient["gnomadAFg"] = patient["gnomadAFg"].fillna(0.0)
 
@@ -562,7 +649,7 @@ def _feature_engineering(score_file, tier_file, feature_stats):
     patient["hom"] = pd.to_numeric(patient["hom"], errors="coerce").fillna(0).astype("float64")
 
     patient["hgmd_rs"] = patient["hgmd_rs"].apply(
-        lambda x: x.split(",")[0] if type(x) == str else str(x)
+        lambda x: x.split(",")[0] if type(x) == str else str(x)  # noqa: E721
     )
     patient.loc[patient["hgmd_rs"] == "-", "hgmd_rs"] = 0
     patient["hgmd_rs"] = patient["hgmd_rs"].astype("float64")
@@ -570,19 +657,33 @@ def _feature_engineering(score_file, tier_file, feature_stats):
     # spliceAImax
     patient.loc[patient["spliceAImax"] == "-", "spliceAImax"] = np.nan
     if np.all(pd.isna(patient["spliceAImax"])):
-        patient.loc[pd.isna(patient["spliceAImax"]), "spliceAImax"] = feature_stats.loc["spliceAImax", "min"]
+        patient.loc[pd.isna(patient["spliceAImax"]), "spliceAImax"] = feature_stats.loc[
+            "spliceAImax", "min"
+        ]
         patient["spliceAImax"] = patient["spliceAImax"].astype("float64")
     else:
         patient["spliceAImax"] = patient["spliceAImax"].astype("float64")
-        patient.loc[pd.isna(patient["spliceAImax"]), "spliceAImax"] = patient.loc[~pd.isna(patient["spliceAImax"]), "spliceAImax"].describe()["min"]
+        patient.loc[pd.isna(patient["spliceAImax"]), "spliceAImax"] = patient.loc[
+            ~pd.isna(patient["spliceAImax"]), "spliceAImax"
+        ].describe()["min"]
 
     # Consequence → one-hot cons_<consequence>
     consequence = [
-        "transcript_ablation", "splice_acceptor_variant", "splice_donor_variant",
-        "stop_gained", "frameshift_variant", "stop_lost", "start_lost",
-        "transcript_amplification", "inframe_insertion", "inframe_deletion",
-        "missense_variant", "protein_altering_variant", "splice_region_variant",
-        "splice_donor_5th_base_variant", "splice_donor_region_variant",
+        "transcript_ablation",
+        "splice_acceptor_variant",
+        "splice_donor_variant",
+        "stop_gained",
+        "frameshift_variant",
+        "stop_lost",
+        "start_lost",
+        "transcript_amplification",
+        "inframe_insertion",
+        "inframe_deletion",
+        "missense_variant",
+        "protein_altering_variant",
+        "splice_region_variant",
+        "splice_donor_5th_base_variant",
+        "splice_donor_region_variant",
     ]
     for cons in consequence:
         patient[f"cons_{cons}"] = patient["Consequence"].str.contains(cons).astype("int")
@@ -591,8 +692,8 @@ def _feature_engineering(score_file, tier_file, feature_stats):
 
     # nc_isPLP, nc_isBLB, c_isPLP, c_isBLB: bool → 0/1
     for col in ["nc_isPLP", "nc_isBLB", "c_isPLP", "c_isBLB"]:
-        patient.loc[patient[col] != True, col] = 0
-        patient.loc[patient[col] == True, col] = 1
+        patient.loc[patient[col] != True, col] = 0  # noqa: E712
+        patient.loc[patient[col] == True, col] = 1  # noqa: E712
         patient[col] = patient[col].astype("float64")
 
     # nc_ClinVar_Exp, nc_HGMD_Exp: "nonCoding" → 1
@@ -615,12 +716,15 @@ def _feature_engineering(score_file, tier_file, feature_stats):
 
     # CLNREVSTAT scoring
     cln_stat = [
-        "-", "no_assertion_provided", "no_assertion_criteria_provided",
+        "-",
+        "no_assertion_provided",
+        "no_assertion_criteria_provided",
         "no_assertion_for_the_individual_variant",
         "criteria_provided,_single_submitter",
         "criteria_provided,_conflicting_interpretations",
         "criteria_provided,_multiple_submitters,_no_conflicts",
-        "reviewed_by_expert_panel", "practice_guideline",
+        "reviewed_by_expert_panel",
+        "practice_guideline",
     ]
     cln_score = [0, 0, 0, 0, 1, 1, 2, 3, 4]
     for k, v in zip(cln_stat, cln_score):
@@ -640,8 +744,16 @@ def _feature_engineering(score_file, tier_file, feature_stats):
     patient["CLASS"] = patient["CLASS"].astype("float64")
 
     # Negate cols (for groupby max-aggregation, then negate back)
-    neg_cols = ["gnomadAF", "gnomadAFg", "gnomadGeneOELof", "gnomadGeneOELofUpper",
-                "SIFT_score", "FATHMM_score", "ESP6500_AA_AF", "ESP6500_EA_AF"]
+    neg_cols = [
+        "gnomadAF",
+        "gnomadAFg",
+        "gnomadGeneOELof",
+        "gnomadGeneOELofUpper",
+        "SIFT_score",
+        "FATHMM_score",
+        "ESP6500_AA_AF",
+        "ESP6500_EA_AF",
+    ]
     patient.loc[:, neg_cols] = -patient.loc[:, neg_cols]
     patient = patient.groupby(["varId"], sort=False)[variable_name[1:]].max()
     patient.loc[:, neg_cols] = -patient.loc[:, neg_cols]
@@ -649,13 +761,26 @@ def _feature_engineering(score_file, tier_file, feature_stats):
     # ---- Add tier features ----
     tier = tier_file.copy()
     tier_vars = [
-        "IMPACT.from.Tier", "TierAD", "TierAR", "TierAR.adj",
-        "No.Var.HM", "No.Var.H", "No.Var.M", "No.Var.L",
-        "AD.matched", "AR.matched", "recessive", "dominant",
+        "IMPACT.from.Tier",
+        "TierAD",
+        "TierAR",
+        "TierAR.adj",
+        "No.Var.HM",
+        "No.Var.H",
+        "No.Var.M",
+        "No.Var.L",
+        "AD.matched",
+        "AR.matched",
+        "recessive",
+        "dominant",
     ]
-    tier.loc[:, ["TierAD", "TierAR", "TierAR.adj"]] = -tier.loc[:, ["TierAD", "TierAR", "TierAR.adj"]]
+    tier.loc[:, ["TierAD", "TierAR", "TierAR.adj"]] = -tier.loc[
+        :, ["TierAD", "TierAR", "TierAR.adj"]
+    ]
     tier = tier.groupby(["Uploaded_variation"], sort=False)[tier_vars].max()
-    tier.loc[:, ["TierAD", "TierAR", "TierAR.adj"]] = -tier.loc[:, ["TierAD", "TierAR", "TierAR.adj"]]
+    tier.loc[:, ["TierAD", "TierAR", "TierAR.adj"]] = -tier.loc[
+        :, ["TierAD", "TierAR", "TierAR.adj"]
+    ]
 
     patient = pd.concat([patient, tier], axis=1)
     patient.loc[patient["IMPACT.from.Tier"].isna(), "IMPACT.from.Tier"] = 1
@@ -675,8 +800,7 @@ def _feature_engineering(score_file, tier_file, feature_stats):
 # ----------------------------------------------------------------------
 # Parallel orchestrator
 # ----------------------------------------------------------------------
-def run_merge_parallel(samplesheet, work_dir, references, ref_ver,
-                       max_workers, overwrite=True):
+def run_merge_parallel(samplesheet, work_dir, references, ref_ver, max_workers, overwrite=True):
     """
     Run MERGE_SCORES_BY_CHROMOSOME in parallel across samples.
 
@@ -691,17 +815,18 @@ def run_merge_parallel(samplesheet, work_dir, references, ref_ver,
     for row in samplesheet.itertuples(index=True):
         matrix_txt, scores_long = merge_outputs(row.sampleID, work_dir)
         if not overwrite and matrix_txt.exists() and scores_long.exists():
-            results[row.Index] = {"matrix_txt_path": str(matrix_txt),
-                                  "scores_long_path": str(scores_long)}
+            results[row.Index] = {
+                "matrix_txt_path": str(matrix_txt),
+                "scores_long_path": str(scores_long),
+            }
             continue
         pending.append(row)
-    
+
     if not pending:
         print(f"MERGE SCORES: all {len(results)} sample(s) already computed.")
         return results
     if results:
-        print(f"MERGE SCORES: {len(results)} sample(s) cached, "
-              f"{len(pending)} to compute.")
+        print(f"MERGE SCORES: {len(results)} sample(s) cached, {len(pending)} to compute.")
 
     with ProcessPoolExecutor(
         max_workers=min(max_workers, len(pending)),
@@ -716,10 +841,12 @@ def run_merge_parallel(samplesheet, work_dir, references, ref_ver,
                 row.tier_tsv_paths,
                 row.joined_scores_paths,
                 row.phrank_txt_path,
-                work_dir, references, ref_ver, overwrite,
+                work_dir,
+                references,
+                ref_ver,
+                overwrite,
             )
-            tasks.append({"index": row.Index, "sampleID": row.sampleID,
-                           "future": future})
+            tasks.append({"index": row.Index, "sampleID": row.sampleID, "future": future})
 
         with tqdm(total=len(tasks), desc="MERGE SCORES") as pbar:
             future_to_task = {t["future"]: t for t in tasks}

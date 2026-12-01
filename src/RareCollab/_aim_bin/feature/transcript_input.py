@@ -1,8 +1,6 @@
 import time
-from typing import Tuple
 
 import pandas as pd
-
 
 RENAME_MAP = {
     "GERP++_RS": "GERPpp_RS",
@@ -14,7 +12,7 @@ RENAME_MAP = {
 
 def _count_header_rows(var_file: str) -> int:
     num_header_skip = 0
-    with open(var_file, "r") as handle:
+    with open(var_file) as handle:
         for line in handle:
             if line.startswith("##"):
                 num_header_skip += 1
@@ -43,20 +41,19 @@ def _rename_columns(transcript_df: pd.DataFrame) -> None:
         transcript_df.rename(columns=rename_map, inplace=True)
 
 
-def load_transcripts(var_file: str, enable_lit: bool) -> Tuple[pd.DataFrame, float, int]:
+def load_transcripts(var_file: str, enable_lit: bool) -> tuple[pd.DataFrame, float, int]:
     num_header_skip = _count_header_rows(var_file)
-    #print("input annoatated varFile:", var_file)
+    # print("input annoatated varFile:", var_file)
     t1 = time.time()
     transcript_df = pd.read_csv(var_file, sep="\t", skiprows=num_header_skip, low_memory=False)
 
     if enable_lit:
         transcript_df = filter_low_impact_transcripts(transcript_df)
 
-    #print("shape:", transcript_df.shape)
+    # print("shape:", transcript_df.shape)
     t2 = time.time()
 
     _rename_columns(transcript_df)
     input_read_time = t2 - t1
     input_num_rows = len(transcript_df.index)
     return transcript_df, input_read_time, input_num_rows
-

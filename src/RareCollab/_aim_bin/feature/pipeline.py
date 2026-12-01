@@ -1,8 +1,6 @@
 import time
-from typing import Dict
 
 import pandas as pd
-
 from feature.annotate import annotate_variants
 from feature.data_loaders import (
     load_clinvar_gene,
@@ -22,8 +20,8 @@ def _prepare_sorted_frames(
     decipher_df: pd.DataFrame,
     omim_gene_df: pd.DataFrame,
     hgmd_hpo_score_df: pd.DataFrame,
-) -> Dict[str, pd.DataFrame]:
-    sorted_frames: Dict[str, pd.DataFrame] = {
+) -> dict[str, pd.DataFrame]:
+    sorted_frames: dict[str, pd.DataFrame] = {
         "decipher": pd.DataFrame(),
         "gnomad": pd.DataFrame(),
         "omim_gene": pd.DataFrame(),
@@ -52,10 +50,10 @@ def _load_curate_inputs(args):
     omim_allele_list = []
 
     omim_hpo_score_df = load_hpo_similarity(args.patientHPOsimiOMIM)
-    #print("patientHPOsimi-OMIM dimension:", omim_hpo_score_df.shape)
+    # print("patientHPOsimi-OMIM dimension:", omim_hpo_score_df.shape)
 
     hgmd_hpo_score_df = load_hpo_similarity(args.patientHPOsimiHGMD)
-    #print("patientHPOsimi-HGMD dimension:", hgmd_hpo_score_df.shape)
+    # print("patientHPOsimi-HGMD dimension:", hgmd_hpo_score_df.shape)
 
     # legacy code uses the hg19 file for both references
     clinvar_gene_df = load_clinvar_gene()
@@ -72,9 +70,9 @@ def _load_curate_inputs(args):
 
 
 def run_pipeline(args) -> None:
-    #print("input file:", args.varFile)
-    #print("type of input file:", args.inFileType)
-    #print("low impact transcripts enabled: ", args.enableLIT)
+    # print("input file:", args.varFile)
+    # print("type of input file:", args.inFileType)
+    # print("low impact transcripts enabled: ", args.enableLIT)
 
     start_time = time.time()
 
@@ -90,13 +88,13 @@ def run_pipeline(args) -> None:
 
     clinvar_allele_df = []
 
-    #print("reading DGV flat file")
+    # print("reading DGV flat file")
     dgv_df = load_dgv(args.genomeRef)
-    #print("finsihed reading DGV")
+    # print("finsihed reading DGV")
 
-    #print("reading Decipher flat file")
+    # print("reading Decipher flat file")
     decipher_df = load_decipher(args.genomeRef)
-    #print("finsihed reading DECIPHER")
+    # print("finsihed reading DECIPHER")
 
     transcript_df, input_read_time, input_num_rows = load_transcripts(args.varFile, args.enableLIT)
 
@@ -128,10 +126,10 @@ def run_pipeline(args) -> None:
     annotate_info_df = apply_conservation_scores(annotate_info_df, args.diseaseInh)
 
     end_time = time.time()
-    process_time = end_time - start_time
+    process_time = end_time - start_time  # noqa: F841
 
-    #print("pipeline time:", process_time)
-    #with open("log.txt", "w") as handle:
+    # print("pipeline time:", process_time)
+    # with open("log.txt", "w") as handle:
     #    handle.write(
     #        "Process time:"
     #        + str(process_time)
@@ -139,9 +137,9 @@ def run_pipeline(args) -> None:
     #        + str(process_time / 60)
     #        + "\n"
     #    )
-    #print("log file name:", "log.txt")
-    #print("input read time:", input_read_time)
-    #print("input num rows:", input_num_rows)
-    #print("Score re-calculation:")
+    # print("log file name:", "log.txt")
+    # print("input read time:", input_read_time)
+    # print("input num rows:", input_num_rows)
+    # print("Score re-calculation:")
     score = recalculate_scores(annotate_info_df)
     score.to_csv("scores.csv", index=False)

@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-# coding: utf-8
 """
 RNA Agent.
 
@@ -11,28 +10,39 @@ of the RNA evidence.
     Agents/RNA/GeneLevelEval/<sampleID>/<gene>.json
     Agents/RNA/VariantLevelEval/<sampleID>/<gene>_VarId_<varId>.json
 """
-import os
+
 import json
-import time
-import pysam
-import requests
+import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
+import pysam
+import requests
 from tqdm import tqdm
-from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from ._lib._analysis import analysis_subdir, row_analysis
-from ._lib import _evidence_labels as _labels
 
+from ._lib import _evidence_labels as _labels
+from ._lib._analysis import analysis_subdir, row_analysis
 
 # ---------------------------------------------------------------------------
 # Prompts
 # ---------------------------------------------------------------------------
 
-def build_prompt_RNA_agent_gene(gene: str, fraser_pvalue_gene: float, outrider_items: dict | None, gene_constraints: dict, inheritance_flags: dict, clingen_dosage: list) -> str:
+
+def build_prompt_RNA_agent_gene(
+    gene: str,
+    fraser_pvalue_gene: float,
+    outrider_items: dict | None,
+    gene_constraints: dict,
+    inheritance_flags: dict,
+    clingen_dosage: list,
+) -> str:
     od_lines = []
     if outrider_items is not None:
-        od_lines.append(f"""- OUTRIDER # RawCounts: {outrider_items['RawCounts']} | RawCount_ZScore: {outrider_items['RawCount_ZScore']} | OUTRIDER_ZScore: {outrider_items['OUTRIDER_ZScore']} | OUTRIDER_pValue: {outrider_items['OUTRIDER_pValue']}""")
+        od_lines.append(
+            f"""- OUTRIDER # RawCounts: {outrider_items["RawCounts"]} | RawCount_ZScore: {outrider_items["RawCount_ZScore"]} | OUTRIDER_ZScore: {outrider_items["OUTRIDER_ZScore"]} | OUTRIDER_pValue: {outrider_items["OUTRIDER_pValue"]}"""
+        )
 
     pli = float(f"{gene_constraints['gnomadGenePLI']:.4g}")
     oe_lof = float(f"{gene_constraints['gnomadGeneOELof']:.4g}")
@@ -108,27 +118,41 @@ If you cannot comply, output exactly:{{"Reasoning":"comply_error","Event":"No Si
     return prompt
 
 
-def build_prompt_RNA_agent_variant(gene: str, fraser_items: dict, outrider_items: dict, ase_items: dict, gene_constraints: dict, inheritance_flags: dict, clingen_dosage: str) -> str:
-    fr_lines = [f"""- FRASER2 #
-    chrom: {fraser_items['Chrom']} | junction_start: {fraser_items['FRASER_junction_start']} | junction_end: {fraser_items['FRASER_junction_end']} | pvaluesBetaBinomial_jaccard: {fraser_items['pvaluesBetaBinomial_jaccard']}
-    jaccard: {fraser_items['jaccard']} | predictedMeans_jaccard: {fraser_items['predictedMeans_jaccard']} | delta_jaccard: {fraser_items['delta_jaccard']} | rawOtherCounts_jaccard: {fraser_items['rawOtherCounts_jaccard']}
-    psi5: {fraser_items['psi5']} | rawOtherCounts_psi5: {fraser_items['rawOtherCounts_psi5']} | delta_psi5: {fraser_items['delta_psi5']}
-    psi3: {fraser_items['psi3']} | rawOtherCounts_psi3: {fraser_items['rawOtherCounts_psi3']} | delta_psi3: {fraser_items['delta_psi3']}
-    rawCountsJnonsplit: {fraser_items['rawCountsJnonsplit']}
-    ClinVar in junction region -> P/LP: {fraser_items['P_LP_count']} | B/LB: {fraser_items['B_LB_count']} | ratio (P/LP ÷ B/LB): {fraser_items['P_LP_to_B_LB_ratio']}
-    """]
+def build_prompt_RNA_agent_variant(
+    gene: str,
+    fraser_items: dict,
+    outrider_items: dict,
+    ase_items: dict,
+    gene_constraints: dict,
+    inheritance_flags: dict,
+    clingen_dosage: str,
+) -> str:
+    fr_lines = [
+        f"""- FRASER2 #
+    chrom: {fraser_items["Chrom"]} | junction_start: {fraser_items["FRASER_junction_start"]} | junction_end: {fraser_items["FRASER_junction_end"]} | pvaluesBetaBinomial_jaccard: {fraser_items["pvaluesBetaBinomial_jaccard"]}
+    jaccard: {fraser_items["jaccard"]} | predictedMeans_jaccard: {fraser_items["predictedMeans_jaccard"]} | delta_jaccard: {fraser_items["delta_jaccard"]} | rawOtherCounts_jaccard: {fraser_items["rawOtherCounts_jaccard"]}
+    psi5: {fraser_items["psi5"]} | rawOtherCounts_psi5: {fraser_items["rawOtherCounts_psi5"]} | delta_psi5: {fraser_items["delta_psi5"]}
+    psi3: {fraser_items["psi3"]} | rawOtherCounts_psi3: {fraser_items["rawOtherCounts_psi3"]} | delta_psi3: {fraser_items["delta_psi3"]}
+    rawCountsJnonsplit: {fraser_items["rawCountsJnonsplit"]}
+    ClinVar in junction region -> P/LP: {fraser_items["P_LP_count"]} | B/LB: {fraser_items["B_LB_count"]} | ratio (P/LP ÷ B/LB): {fraser_items["P_LP_to_B_LB_ratio"]}
+    """
+    ]
 
-    if outrider_items != None:
-        od_lines = [f"""- OUTRIDER
-        RawCounts: {outrider_items['RawCounts']} | RawCount_ZScore: {outrider_items['RawCount_ZScore']} | OUTRIDER_ZScore: {outrider_items['OUTRIDER_ZScore']} | OUTRIDER_pValue: {outrider_items['OUTRIDER_pValue']}
-        """]
+    if outrider_items != None:  # noqa: E711
+        od_lines = [
+            f"""- OUTRIDER
+        RawCounts: {outrider_items["RawCounts"]} | RawCount_ZScore: {outrider_items["RawCount_ZScore"]} | OUTRIDER_ZScore: {outrider_items["OUTRIDER_ZScore"]} | OUTRIDER_pValue: {outrider_items["OUTRIDER_pValue"]}
+        """
+        ]
     else:
         od_lines = []
 
-    if ase_items != None:
-        ase_lines = [f"""- ASE
-        ASE_PVAL: {ase_items['ASE_PVAL']} | REF_COUNT: {ase_items['REF_COUNT']} | ALT_COUNT: {ase_items['ALT_COUNT']} | ALT_RATIO: {ase_items['ALT_RATIO']} | zyg = heterozygous
-        """]
+    if ase_items != None:  # noqa: E711
+        ase_lines = [
+            f"""- ASE
+        ASE_PVAL: {ase_items["ASE_PVAL"]} | REF_COUNT: {ase_items["REF_COUNT"]} | ALT_COUNT: {ase_items["ALT_COUNT"]} | ALT_RATIO: {ase_items["ALT_RATIO"]} | zyg = heterozygous
+        """
+        ]
     else:
         ase_lines = []
 
@@ -261,16 +285,16 @@ def ShowPrompt(which=None):
     if which not in _PROMPTS:
         if which is not None:
             print(f"Unknown prompt: {which!r}\n")
-        print(f"RNAAgent sends {len(_PROMPTS)} prompts: "
-              f"{', '.join(repr(p) for p in _PROMPTS)}\n"
-              f"  ShowPrompt('{_PROMPTS[0]}')")
+        print(
+            f"RNAAgent sends {len(_PROMPTS)} prompts: "
+            f"{', '.join(repr(p) for p in _PROMPTS)}\n"
+            f"  ShowPrompt('{_PROMPTS[0]}')"
+        )
         return
 
     placeholders = _PromptPlaceholders()
 
-    constraints = {"gnomadGenePLI": 0.99,
-                   "gnomadGeneOELof": 0.08,
-                   "gnomadGeneOELofUpper": 0.21}
+    constraints = {"gnomadGenePLI": 0.99, "gnomadGeneOELof": 0.08, "gnomadGeneOELofUpper": 0.21}
 
     # Compared against 1 rather than interpolated, so placeholder strings would
     # quietly render this line as "unknown" instead of showing its shape.
@@ -279,28 +303,35 @@ def ShowPrompt(which=None):
     # A string, not a list: _clingen_block returns pre-formatted text and the
     # builders interpolate it whole. The parameter's `: list` annotation is
     # stale.
-    clingen = ("\n- Haploinsufficiency: <HAPLOINSUFFICIENCY>"
-               "\n- Triplosensitivity: <TRIPLOSENSITIVITY>\n")
+    clingen = (
+        "\n- Haploinsufficiency: <HAPLOINSUFFICIENCY>\n- Triplosensitivity: <TRIPLOSENSITIVITY>\n"
+    )
 
     if which == "gene":
-        print(build_prompt_RNA_agent_gene(
-            gene="<GENE>",
-            fraser_pvalue_gene="<FRASER gene-level p-value>",
-            outrider_items=placeholders,
-            gene_constraints=constraints,
-            inheritance_flags=inheritance,
-            clingen_dosage=clingen,
-        ))
+        print(
+            build_prompt_RNA_agent_gene(
+                gene="<GENE>",
+                fraser_pvalue_gene="<FRASER gene-level p-value>",
+                outrider_items=placeholders,
+                gene_constraints=constraints,
+                inheritance_flags=inheritance,
+                clingen_dosage=clingen,
+            )
+        )
     else:
-        print(build_prompt_RNA_agent_variant(
-            gene="<GENE>",
-            fraser_items=placeholders,
-            outrider_items=placeholders,
-            ase_items=placeholders,
-            gene_constraints=constraints,
-            inheritance_flags=inheritance,
-            clingen_dosage=clingen,
-        ))
+        print(
+            build_prompt_RNA_agent_variant(
+                gene="<GENE>",
+                fraser_items=placeholders,
+                outrider_items=placeholders,
+                ase_items=placeholders,
+                gene_constraints=constraints,
+                inheritance_flags=inheritance,
+                clingen_dosage=clingen,
+            )
+        )
+
+
 # ---------------------------------------------------------------------------
 # ClinVar burden
 # ---------------------------------------------------------------------------
@@ -309,8 +340,7 @@ def ShowPrompt(which=None):
 # so folding anything else in would make that description false - and
 # Conflicting_classifications_of_pathogenicity means the submitters disagree,
 # which is precisely not a count of either.
-_PLP_TOKENS = frozenset({"Pathogenic", "Likely_pathogenic",
-                         "Pathogenic/Likely_pathogenic"})
+_PLP_TOKENS = frozenset({"Pathogenic", "Likely_pathogenic", "Pathogenic/Likely_pathogenic"})
 _BLB_TOKENS = frozenset({"Benign", "Likely_benign", "Benign/Likely_benign"})
 
 # varId spells X and Y as 23 and 24; FRASER reports chrX and chrY. Without
@@ -370,21 +400,24 @@ def load_clinvar_regions(clinvar_feather, cache_path, overwrite=False):
 
         def _flags(value):
             ts = _clnsig_tokens(value)
-            return (any(t in _PLP_TOKENS for t in ts),
-                    any(t in _BLB_TOKENS for t in ts))
+            return (any(t in _PLP_TOKENS for t in ts), any(t in _BLB_TOKENS for t in ts))
 
         flags = cv["CLNSig"].map(_flags)
-        prepared = pd.DataFrame({
-            "chrom": parts[0],
-            "pos": pd.to_numeric(parts[1], errors="coerce"),
-            "is_plp": flags.str[0],
-            "is_blb": flags.str[1],
-        })
+        prepared = pd.DataFrame(
+            {
+                "chrom": parts[0],
+                "pos": pd.to_numeric(parts[1], errors="coerce"),
+                "is_plp": flags.str[0],
+                "is_blb": flags.str[1],
+            }
+        )
 
-        prepared = (prepared.dropna(subset=["pos"])
-                    .astype({"pos": "int32"})
-                    .sort_values(["chrom", "pos"])
-                    .reset_index(drop=True))
+        prepared = (
+            prepared.dropna(subset=["pos"])
+            .astype({"pos": "int32"})
+            .sort_values(["chrom", "pos"])
+            .reset_index(drop=True)
+        )
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = cache_path.parent / f".{cache_path.name}.tmp"
         prepared.to_feather(tmp)
@@ -394,10 +427,8 @@ def load_clinvar_regions(clinvar_feather, cache_path, overwrite=False):
     for chrom, block in prepared.groupby("chrom", sort=False):
         regions[str(chrom)] = (
             block["pos"].to_numpy(),
-            np.concatenate([[0], np.cumsum(block["is_plp"].to_numpy(),
-                                           dtype=np.int32)]),
-            np.concatenate([[0], np.cumsum(block["is_blb"].to_numpy(),
-                                           dtype=np.int32)]),
+            np.concatenate([[0], np.cumsum(block["is_plp"].to_numpy(), dtype=np.int32)]),
+            np.concatenate([[0], np.cumsum(block["is_blb"].to_numpy(), dtype=np.int32)]),
         )
     return regions
 
@@ -424,9 +455,11 @@ def clinvar_region_counts(regions, chrom, start, end):
     b_lb = int(blb_cum[hi] - blb_cum[lo])
     return p_lp, b_lb, (p_lp / b_lb if b_lb > 0 else None)
 
+
 # ---------------------------------------------------------------------------
 # Allele quantification straight from the BAM
 # ---------------------------------------------------------------------------
+
 
 def read_bam(bam_path, bai_path=None):
     """Open a BAM, or return None if it cannot be opened."""
@@ -436,7 +469,7 @@ def read_bam(bam_path, bai_path=None):
         if bai_path is None or (isinstance(bai_path, float) and pd.isna(bai_path)):
             return pysam.AlignmentFile(str(bam_path), "rb")
         return pysam.AlignmentFile(str(bam_path), "rb", index_filename=str(bai_path))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
 
 
@@ -448,9 +481,15 @@ def compute_ref_alt_stats_from_bam(bam, chrom, pos_1based, ref, alt):
     if len(ref) == 1 and len(alt) == 1:
         counts = {"A": 0, "C": 0, "G": 0, "T": 0}
         try:
-            for col in bam.pileup(chrom, pos0, pos0 + 1, truncate=True,
-                                  stepper="nofilter", min_mapping_quality=0,
-                                  min_base_quality=0):
+            for col in bam.pileup(
+                chrom,
+                pos0,
+                pos0 + 1,
+                truncate=True,
+                stepper="nofilter",
+                min_mapping_quality=0,
+                min_base_quality=0,
+            ):
                 if col.reference_pos != pos0:
                     continue
                 for pr in col.pileups:
@@ -459,7 +498,7 @@ def compute_ref_alt_stats_from_bam(bam, chrom, pos_1based, ref, alt):
                     base = pr.alignment.query_sequence[pr.query_position].upper()
                     if base in counts:
                         counts[base] += 1
-        except (ValueError, KeyError):
+        except ValueError, KeyError:
             return nan3, nan3
 
         ref_cnt = float(counts.get(ref, 0))
@@ -476,9 +515,15 @@ def compute_ref_alt_stats_from_bam(bam, chrom, pos_1based, ref, alt):
         if L == 1:
             cnt = 0
             try:
-                for col in bam.pileup(chrom, pos0, pos0 + 1, truncate=True,
-                                      stepper="nofilter", min_mapping_quality=0,
-                                      min_base_quality=0):
+                for col in bam.pileup(
+                    chrom,
+                    pos0,
+                    pos0 + 1,
+                    truncate=True,
+                    stepper="nofilter",
+                    min_mapping_quality=0,
+                    min_base_quality=0,
+                ):
                     if col.reference_pos != pos0:
                         continue
                     for pr in col.pileups:
@@ -486,7 +531,7 @@ def compute_ref_alt_stats_from_bam(bam, chrom, pos_1based, ref, alt):
                             continue
                         if pr.alignment.query_sequence[pr.query_position].upper() == seq:
                             cnt += 1
-            except (ValueError, KeyError):
+            except ValueError, KeyError:
                 out.append(nan3)
                 continue
             cnt = float(cnt)
@@ -494,9 +539,8 @@ def compute_ref_alt_stats_from_bam(bam, chrom, pos_1based, ref, alt):
             continue
 
         try:
-            a, c, g, t = bam.count_coverage(chrom, pos0, pos0 + L,
-                                            quality_threshold=0)
-        except (ValueError, KeyError):
+            a, c, g, t = bam.count_coverage(chrom, pos0, pos0 + L, quality_threshold=0)
+        except ValueError, KeyError:
             out.append(nan3)
             continue
 
@@ -515,7 +559,6 @@ def compute_ref_alt_stats_from_bam(bam, chrom, pos_1based, ref, alt):
         out.append((float(arr.max()), float(arr.mean()), float(arr.min())))
 
     return out[0], out[1]
-
 
 
 def _contig_translator(bam):
@@ -583,9 +626,13 @@ def _quantify_one(sample_id, cand_path, bam_path, output_path, overwrite):
     contigs = _contig_translator(bam)
     if contigs is None:
         bam.close()
-        return sample_id, "no_bam", (
-            f"BAM contigs match neither UCSC nor Ensembl naming "
-            f"(first few: {sorted(bam.references)[:4]})"
+        return (
+            sample_id,
+            "no_bam",
+            (
+                f"BAM contigs match neither UCSC nor Ensembl naming "
+                f"(first few: {sorted(bam.references)[:4]})"
+            ),
         )
 
     try:
@@ -601,15 +648,24 @@ def _quantify_one(sample_id, cand_path, bam_path, output_path, overwrite):
                 stats.append(nan_row)
                 continue
             _, _, ref, alt = row.varId.split("_")
-            (rmax, rmean, rmin), (amax, amean, amin) = compute_ref_alt_stats_from_bam(bam, chrom, row.Pos, ref, alt)
+            (rmax, rmean, rmin), (amax, amean, amin) = compute_ref_alt_stats_from_bam(
+                bam, chrom, row.Pos, ref, alt
+            )
             stats.append([rmax, rmean, rmin, amax, amean, amin])
     finally:
         bam.close()
 
-    stats = pd.DataFrame(stats, columns=[
-        "ref_count_max", "ref_count_mean", "ref_count_min",
-        "alt_count_max", "alt_count_mean", "alt_count_min",
-    ])
+    stats = pd.DataFrame(
+        stats,
+        columns=[
+            "ref_count_max",
+            "ref_count_mean",
+            "ref_count_min",
+            "alt_count_max",
+            "alt_count_mean",
+            "alt_count_min",
+        ],
+    )
     out = pd.concat([head, stats], axis=1)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -645,8 +701,7 @@ def AlleleQuantification(samplesheet, work_dir, overwrite=False, max_workers=4):
 
     if "candidates_path" not in samplesheet.columns:
         raise ValueError(
-            "samplesheet missing 'candidates_path' column. "
-            "Run DiagnosticEngine.Candidates first."
+            "samplesheet missing 'candidates_path' column. Run DiagnosticEngine.Candidates first."
         )
     if "rna_path" not in samplesheet.columns:
         print("  no rna_path column; skipping allele quantification")
@@ -664,8 +719,14 @@ def AlleleQuantification(samplesheet, work_dir, overwrite=False, max_workers=4):
             bam = None
         out_dir = analysis_subdir(output_root.parent, row_analysis(row)) / output_root.name
         out_dir.mkdir(parents=True, exist_ok=True)
-        jobs.append((str(row.sampleID), Path(cand), str(bam).strip() if bam else "",
-                     out_dir / f"{row.sampleID}.feather"))
+        jobs.append(
+            (
+                str(row.sampleID),
+                Path(cand),
+                str(bam).strip() if bam else "",
+                out_dir / f"{row.sampleID}.feather",
+            )
+        )
 
     if not jobs:
         print("  nothing to quantify")
@@ -675,8 +736,7 @@ def AlleleQuantification(samplesheet, work_dir, overwrite=False, max_workers=4):
     no_bam = []
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
         futures = [ex.submit(_quantify_one, *job, overwrite) for job in jobs]
-        with tqdm(total=len(futures), desc="Quantifying allele support",
-                  unit="sample") as pbar:
+        with tqdm(total=len(futures), desc="Quantifying allele support", unit="sample") as pbar:
             for fut in as_completed(futures):
                 try:
                     sample_id, status, detail = fut.result()
@@ -684,12 +744,12 @@ def AlleleQuantification(samplesheet, work_dir, overwrite=False, max_workers=4):
                     if status == "no_bam":
                         no_bam.append(sample_id)
                 except Exception as exc:
-                    print(f"\n[ERROR] AlleleQuantification: "
-                          f"{type(exc).__name__}: {exc}")
+                    print(f"\n[ERROR] AlleleQuantification: {type(exc).__name__}: {exc}")
                 pbar.update(1)
 
-    print(f"  quantified {tally['done']}, reused {tally['skipped']}, "
-          f"no usable BAM {tally['no_bam']}")
+    print(
+        f"  quantified {tally['done']}, reused {tally['skipped']}, no usable BAM {tally['no_bam']}"
+    )
     if no_bam:
         print(f"  without a BAM: {sorted(no_bam)}")
 
@@ -697,6 +757,7 @@ def AlleleQuantification(samplesheet, work_dir, overwrite=False, max_workers=4):
 # ---------------------------------------------------------------------------
 # LLM
 # ---------------------------------------------------------------------------
+
 
 def _write_json_atomic(path, obj):
     """
@@ -711,6 +772,7 @@ def _write_json_atomic(path, obj):
     with tmp.open("w", encoding="utf-8") as fh:
         json.dump(obj, fh)
     os.replace(tmp, path)
+
 
 def _write_prompt(path, text):
     """
@@ -727,6 +789,7 @@ def _write_prompt(path, text):
     tmp = path.parent / f".{path.name}.tmp"
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
+
 
 def _rna_llm_one(task, llm_config, overwrite):
     """Send one prompt and store the answer. Returns 'done' or 'skipped'."""
@@ -764,8 +827,10 @@ def _clingen_block(gene, clingen):
     if str(gene).upper() not in clingen.index:
         return ""
     row = clingen.loc[str(gene).upper()]
-    return (f"\n- Haploinsufficiency: {row['HAPLOINSUFFICIENCY']}"
-            f"\n- Triplosensitivity: {row['TRIPLOSENSITIVITY']}\n")
+    return (
+        f"\n- Haploinsufficiency: {row['HAPLOINSUFFICIENCY']}"
+        f"\n- Triplosensitivity: {row['TRIPLOSENSITIVITY']}\n"
+    )
 
 
 def _fmt(x):
@@ -810,8 +875,10 @@ def _build_tasks(samplesheet, output_root, clingen, clinvar_regions, overwrite):
         candidates = pd.read_feather(cand_path)
         candidates = candidates.join(_labels.rna_flags(candidates))
         candidates = candidates[
-            candidates["Is_Splicing_variant"] | candidates["Is_Splicing_gene"]
-            | candidates["Is_outlier"] | candidates["Is_ASE"]
+            candidates["Is_Splicing_variant"]
+            | candidates["Is_Splicing_gene"]
+            | candidates["Is_outlier"]
+            | candidates["Is_ASE"]
         ]
         if candidates.empty:
             n_no_rna += 1
@@ -831,8 +898,10 @@ def _build_tasks(samplesheet, output_root, clingen, clinvar_regions, overwrite):
                 key: gene_rows[key].dropna().iloc[0].item()
                 for key in ("gnomadGenePLI", "gnomadGeneOELof", "gnomadGeneOELofUpper")
             }
-            inheritance = {"recessive": int(gene_rows["recessive"].min()),
-                           "dominant": int(gene_rows["dominant"].min())}
+            inheritance = {
+                "recessive": int(gene_rows["recessive"].min()),
+                "dominant": int(gene_rows["dominant"].min()),
+            }
 
             sig_gene = gene_rows[gene_rows["Is_outlier"] | gene_rows["Is_Splicing_gene"]]
             if not sig_gene.empty:
@@ -851,15 +920,19 @@ def _build_tasks(samplesheet, output_root, clingen, clinvar_regions, overwrite):
                         outrider_items=_outrider_items(sig_gene),
                         gene_constraints=constraints,
                         inheritance_flags=inheritance,
-                        clingen_dosage=clingen_text)
+                        clingen_dosage=clingen_text,
+                    )
                     _write_prompt(prompt_path, prompt)
                     if have_answer:
                         n_reused += 1
                     else:
-                        tasks.append({
-                            "label": f"{sample_id}/{gene} (gene)",
-                            "output_path": out_path,
-                            "prompt": prompt})
+                        tasks.append(
+                            {
+                                "label": f"{sample_id}/{gene} (gene)",
+                                "output_path": out_path,
+                                "prompt": prompt,
+                            }
+                        )
 
             sig_var = gene_rows[gene_rows["Is_Splicing_variant"] | gene_rows["Is_ASE"]]
             if sig_var.empty:
@@ -874,9 +947,11 @@ def _build_tasks(samplesheet, output_root, clingen, clinvar_regions, overwrite):
                     n_reused += 1
                     continue
                 p_lp, b_lb, ratio = 0, 0, None
-                has_window = (clinvar_regions is not None
-                              and not pd.isna(var.Fraser_junction_start)
-                              and not pd.isna(var.Fraser_junction_end))
+                has_window = (
+                    clinvar_regions is not None
+                    and not pd.isna(var.Fraser_junction_start)
+                    and not pd.isna(var.Fraser_junction_end)
+                )
                 if has_window:
                     p_lp, b_lb, ratio = clinvar_region_counts(
                         clinvar_regions,
@@ -929,7 +1004,6 @@ def _build_tasks(samplesheet, output_root, clingen, clinvar_regions, overwrite):
                     "P_LP_to_B_LB_ratio": ratio_text,
                 }
 
-
                 ase_items = None
                 if not pd.isna(var.ASE_PVAL) and var.zyg == 1:
                     ase_items = {
@@ -953,13 +1027,16 @@ def _build_tasks(samplesheet, output_root, clingen, clinvar_regions, overwrite):
                     n_reused += 1
                     continue
 
-                tasks.append({
-                    "label": f"{sample_id}/{gene}/{var.varId}",
-                    "output_path": out_path,
-                    "prompt": prompt,
-                })
+                tasks.append(
+                    {
+                        "label": f"{sample_id}/{gene}/{var.varId}",
+                        "output_path": out_path,
+                        "prompt": prompt,
+                    }
+                )
 
     return tasks, n_no_rna, n_reused
+
 
 def _get_available_cpus():
     """Cores this process may use; respects cgroups, taskset and SLURM."""
@@ -968,8 +1045,17 @@ def _get_available_cpus():
     except AttributeError:
         return os.cpu_count() or 1
 
-def RunAgent(samplesheet, work_dir, llm_config, references, ref_ver,
-             overwrite=False, clinvar_burden=True, quant_workers=None):
+
+def RunAgent(
+    samplesheet,
+    work_dir,
+    llm_config,
+    references,
+    ref_ver,
+    overwrite=False,
+    clinvar_burden=True,
+    quant_workers=None,
+):
     """
     Run the RNA Agent over the candidates of every sample.
 
@@ -1010,14 +1096,11 @@ def RunAgent(samplesheet, work_dir, llm_config, references, ref_ver,
     work_dir = Path(work_dir)
     assembly = {"hg38": "GRCh38", "hg19": "GRCh37"}.get(str(ref_ver).lower())
     if assembly is None:
-        raise ValueError(
-            f"Unsupported ref_ver: {ref_ver}. Expected 'hg38' or 'hg19'."
-        )
+        raise ValueError(f"Unsupported ref_ver: {ref_ver}. Expected 'hg38' or 'hg19'.")
 
     if "candidates_path" not in samplesheet.columns:
         raise ValueError(
-            "samplesheet missing 'candidates_path' column. "
-            "Run DiagnosticEngine.Candidates first."
+            "samplesheet missing 'candidates_path' column. Run DiagnosticEngine.Candidates first."
         )
 
     if quant_workers is None:
@@ -1030,8 +1113,7 @@ def RunAgent(samplesheet, work_dir, llm_config, references, ref_ver,
     output_root.mkdir(parents=True, exist_ok=True)
 
     print("1. BAM-based Allele Support Quantification ...")
-    AlleleQuantification(samplesheet, work_dir, overwrite=overwrite,
-                         max_workers=quant_workers)
+    AlleleQuantification(samplesheet, work_dir, overwrite=overwrite, max_workers=quant_workers)
 
     print("2. Loading ClinGen Data ...")
     clingen_path = Path(references.rarecollab.clingen_dosage)
@@ -1056,8 +1138,7 @@ def RunAgent(samplesheet, work_dir, llm_config, references, ref_ver,
         samplesheet, output_root, clingen, clinvar_regions, overwrite
     )
     n_gene = sum(1 for t in tasks if t["label"].endswith("(gene)"))
-    print(f"   {len(tasks)} prompt(s): {n_gene} gene-level, "
-          f"{len(tasks) - n_gene} variant-level")
+    print(f"   {len(tasks)} prompt(s): {n_gene} gene-level, {len(tasks) - n_gene} variant-level")
     if n_reused:
         print(f"   {n_reused} already answered; pass overwrite=True to redo them")
     if n_no_rna:
@@ -1075,8 +1156,7 @@ def RunAgent(samplesheet, work_dir, llm_config, references, ref_ver,
 
     done = skipped = fail = 0
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        futures = [ex.submit(_rna_llm_one, task, llm_config, overwrite)
-                   for task in tasks]
+        futures = [ex.submit(_rna_llm_one, task, llm_config, overwrite) for task in tasks]
         with tqdm(total=len(futures), desc="Assessing RNA Evidence") as pbar:
             for fut in as_completed(futures):
                 try:
@@ -1094,8 +1174,10 @@ def RunAgent(samplesheet, work_dir, llm_config, references, ref_ver,
                 pbar.set_postfix(done=done, reused=skipped, failed=fail)
 
     if fail:
-        print(f"\nWARNING: {fail} prompt(s) produced no usable answer; "
-              f"re-running will retry only those.")
+        print(
+            f"\nWARNING: {fail} prompt(s) produced no usable answer; "
+            f"re-running will retry only those."
+        )
 
     samplesheet = samplesheet.copy()
     samplesheet["rna_agent_root"] = str(output_root)

@@ -1,12 +1,14 @@
-from . import Setup
-from . import Features
-from . import DiagnosticEngine
-from . import DatabaseAgent
-from . import InSilicoAgent
-from . import PhenotypeAgent
-from . import RNAAgent
-from . import Integration
-from . import Trio
+from . import (
+    DatabaseAgent,
+    DiagnosticEngine,
+    Features,
+    InSilicoAgent,
+    Integration,
+    PhenotypeAgent,
+    RNAAgent,
+    Setup,
+    Trio,
+)
 
 __all__ = [
     "Setup",

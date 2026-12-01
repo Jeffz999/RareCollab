@@ -1,13 +1,13 @@
 ## UPDATE
 #     Changes made by Chaozhong noted as #CL
 
-from annotation.variant_models import *
+from annotation.variant_models import *  # noqa: F403
 
 
 def omimSymMatch(varObj, omimHPOScoreDf, inFileType):
     """
     Find OMIM symptom match score.
-    
+
     OPTIMIZATION: expects omimHPOScoreDf to be indexed by Pheno_ID (call
     apply_curate_scores after omimHPOScoreDf.set_index('Pheno_ID', drop=False)).
     Uses O(1) dict-style lookup instead of repeated boolean filters.
@@ -21,7 +21,7 @@ def omimSymMatch(varObj, omimHPOScoreDf, inFileType):
                 if PminNum in omimHPOScoreDf.index:
                     row = omimHPOScoreDf.loc[PminNum]
                     # If multiple rows match (duplicate Pheno_ID), take first.
-                    if isinstance(row, pd.DataFrame):
+                    if isinstance(row, pd.DataFrame):  # noqa: F405
                         row = row.iloc[0]
                     simScore = row["Similarity_Score"]
                     disease_name = row["Disease_Name"]
@@ -92,7 +92,7 @@ def clinVarSymMatch(varObj, inFileType):
             for PminNum in varObj.symptomName.keys():
                 if (
                     pheno in varObj.symptomName[PminNum]
-                    or "#%s %s" % (PminNum, pheno) in varObj.symptomName[PminNum]
+                    or "#%s %s" % (PminNum, pheno) in varObj.symptomName[PminNum]  # noqa: UP031
                 ):
                     varObj.clinVarSymMatchFlag = 1
         else:
@@ -105,7 +105,7 @@ def clinVarSymMatch(varObj, inFileType):
             for PminNum in varObj.symptomName.keys():
                 if (
                     pheno in varObj.symptomName[PminNum]
-                    or "#%s %s" % (PminNum, pheno) in varObj.symptomName[PminNum]
+                    or "#%s %s" % (PminNum, pheno) in varObj.symptomName[PminNum]  # noqa: UP031
                 ):
                     varObj.clinVarGeneSymMatchFlag = 1
 

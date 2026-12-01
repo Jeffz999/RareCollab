@@ -1,16 +1,17 @@
 #!/usr/bin/env python
-# coding: utf-8
 
-import os
 import json
-import requests
-import numpy as np
-import pandas as pd
-from tqdm import tqdm
+import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import numpy as np
+import pandas as pd
+import requests
+from tqdm import tqdm
+
 from ._lib import _evidence_labels as _labels
+
 
 def agg_worst_value(col: str, s: pd.Series, fathmm_mode: str) -> float:
     vals = pd.to_numeric(s, errors="coerce")
@@ -27,12 +28,14 @@ def agg_worst_value(col: str, s: pd.Series, fathmm_mode: str) -> float:
         return float(vals.min()) if fathmm_mode == "neg_is_damaging" else float(vals.max())
     return float(vals.max())
 
+
 def first_nonempty(s: pd.Series) -> str:
     for x in s.dropna():
         xs = str(x).strip()
         if xs and xs.lower() not in {"nan", "none", "null"}:
             return xs
     return ""
+
 
 def fmt_score(x, nd=4):
     if pd.isna(x):
@@ -42,10 +45,21 @@ def fmt_score(x, nd=4):
         return f"{x:.2f}"
     return f"{x:.{nd}f}".rstrip("0").rstrip(".")
 
+
 def any_pos(s: pd.Series) -> int:
     return int(pd.to_numeric(s, errors="coerce").fillna(0).gt(0).any())
 
-def build_prompt_en(identifier: str, variant_key: str, gene: str, cdna_text: str, protein_text: str, score_lines: list, fathmm_note: str, include_spliceai: bool) -> str:
+
+def build_prompt_en(
+    identifier: str,
+    variant_key: str,
+    gene: str,
+    cdna_text: str,
+    protein_text: str,
+    score_lines: list,
+    fathmm_note: str,
+    include_spliceai: bool,
+) -> str:
     # ✅ Candidate variant 结构（按你要求）
     candidate_lines = [f"- Gene: {gene}"]
     if cdna_text and protein_text != "-":
@@ -55,9 +69,10 @@ def build_prompt_en(identifier: str, variant_key: str, gene: str, cdna_text: str
 
     splice_guidance = ""
     if include_spliceai:
-        splice_guidance = ("9) spliceAImax: 0-1, higher means more likely splice-altering. Heuristic bands:\n"
-                            "   >=0.2 (high recall), >=0.5 (recommended), >=0.8 (high precision).\n"
-                            )
+        splice_guidance = (
+            "9) spliceAImax: 0-1, higher means more likely splice-altering. Heuristic bands:\n"
+            "   >=0.2 (high recall), >=0.5 (recommended), >=0.8 (high precision).\n"
+        )
 
     strong_predictor_list = "CADD, REVEL/M-CAP, SIFT/PolyPhen/MutationAssessor"
     if include_spliceai:
@@ -65,7 +80,7 @@ def build_prompt_en(identifier: str, variant_key: str, gene: str, cdna_text: str
 
     strong_or_clause = ""
     if include_spliceai:
-        strong_or_clause = ("          OR spliceAImax is high (>=0.5, especially >=0.8) together with additional supporting scores.\n")
+        strong_or_clause = "          OR spliceAImax is high (>=0.5, especially >=0.8) together with additional supporting scores.\n"
 
     prompt = f"""You are a clinical variant interpretation assistant.
 
@@ -126,23 +141,36 @@ def ShowPrompt():
     Shown with the SpliceAI line included; it is omitted for variants that are
     not splice-consequential.
     """
-    print(build_prompt_en(
-        identifier="<IDENTIFIER>",
-        variant_key="<CHROM_POS_REF_ALT>",
-        gene="<GENE>",
-        cdna_text="<HGVSc>",
-        protein_text="<HGVSp>",
-        score_lines=["- <score name>: <value>", "- <score name>: <value>"],
-        fathmm_note="<note on FATHMM score direction>",
-        include_spliceai=True,
-    ))
-    
+    print(
+        build_prompt_en(
+            identifier="<IDENTIFIER>",
+            variant_key="<CHROM_POS_REF_ALT>",
+            gene="<GENE>",
+            cdna_text="<HGVSc>",
+            protein_text="<HGVSp>",
+            score_lines=["- <score name>: <value>", "- <score name>: <value>"],
+            fathmm_note="<note on FATHMM score direction>",
+            include_spliceai=True,
+        )
+    )
+
+
 # ===== Per-variant LLM worker =====
 
-def insilico_llm_one(model_name, ollama_url, temperature,
-                     llm_res_dir, identifier, varId, row,
-                     display_order, insert_pos, fathmm_note,
-                     overwrite=False):
+
+def insilico_llm_one(
+    model_name,
+    ollama_url,
+    temperature,
+    llm_res_dir,
+    identifier,
+    varId,
+    row,
+    display_order,
+    insert_pos,
+    fathmm_note,
+    overwrite=False,
+):
     """
     Call LLM for one (identifier, varId) row. Atomic write of txt + json.
     """
@@ -159,8 +187,11 @@ def insilico_llm_one(model_name, ollama_url, temperature,
         return 1
 
     include_spliceai = int(row.is_splice_cons) > 0
-    include_keys = (display_order[:insert_pos] + ["spliceAImax"] + display_order[insert_pos:]
-                    if include_spliceai else display_order)
+    include_keys = (
+        display_order[:insert_pos] + ["spliceAImax"] + display_order[insert_pos:]
+        if include_spliceai
+        else display_order
+    )
     score_lines = [f"- {k}: {fmt_score(getattr(row, k))}" for k in include_keys]
 
     gene = str(row.geneSymbol)
@@ -168,9 +199,13 @@ def insilico_llm_one(model_name, ollama_url, temperature,
     protein_text = str(row.HGVSp)
 
     prompt_text = build_prompt_en(
-        identifier=identifier, variant_key=varId,
-        gene=gene, cdna_text=cdna_text, protein_text=protein_text,
-        score_lines=score_lines, fathmm_note=fathmm_note,
+        identifier=identifier,
+        variant_key=varId,
+        gene=gene,
+        cdna_text=cdna_text,
+        protein_text=protein_text,
+        score_lines=score_lines,
+        fathmm_note=fathmm_note,
         include_spliceai=include_spliceai,
     )
 
@@ -195,8 +230,8 @@ def insilico_llm_one(model_name, ollama_url, temperature,
     llm_output = data.get("response", "").strip()
     obj = json.loads(llm_output)
 
-    conclusion = obj.get('Conclusion', 'Weak')
-    reasoning_line = obj.get('Reasoning', 'parse_error')
+    conclusion = obj.get("Conclusion", "Weak")
+    reasoning_line = obj.get("Reasoning", "parse_error")
     final_text = f"{reasoning_line}\nConclusion: {conclusion}\n"
 
     # Atomic write
@@ -205,8 +240,8 @@ def insilico_llm_one(model_name, ollama_url, temperature,
     os.replace(tmp_txt, output_txt)
 
     tmp_json = output_json.parent / f".{output_json.name}.tmp"
-    obj.setdefault('Reasoning', 'parse_error')
-    obj.setdefault('Conclusion', 'Weak')
+    obj.setdefault("Reasoning", "parse_error")
+    obj.setdefault("Conclusion", "Weak")
     with tmp_json.open("w", encoding="utf-8") as f:
         json.dump(obj, f)
     os.replace(tmp_json, output_json)
@@ -238,30 +273,52 @@ def RunAgent(samplesheet, work_dir, llm_config, overwrite=False):
     for col in ("candidates_path", "vartogene_feather_path"):
         if col not in samplesheet.columns:
             raise ValueError(
-                f"samplesheet missing '{col}' column. "
-                f"Run upstream pipeline steps first."
+                f"samplesheet missing '{col}' column. Run upstream pipeline steps first."
             )
 
     DE_RANKING_THRESHOLD = _labels.INSILICO_RANK_MAX
     SCORE_COLS = [
-        "CADD_phred", "CADD_PHRED", "DANN_score", "REVEL_score", "fathmm_MKL_coding_score",
-        "Polyphen2_HDIV_score", "Polyphen2_HVAR_score", "SIFT_score",
-        "FATHMM_score", "M_CAP_score", "MutationAssessor_score", "spliceAImax",
-        "GERPpp_RS", "LRT_Omega", "LRT_score", "phyloP100way_vertebrate",
+        "CADD_phred",
+        "CADD_PHRED",
+        "DANN_score",
+        "REVEL_score",
+        "fathmm_MKL_coding_score",
+        "Polyphen2_HDIV_score",
+        "Polyphen2_HVAR_score",
+        "SIFT_score",
+        "FATHMM_score",
+        "M_CAP_score",
+        "MutationAssessor_score",
+        "spliceAImax",
+        "GERPpp_RS",
+        "LRT_Omega",
+        "LRT_score",
+        "phyloP100way_vertebrate",
     ]
     SPLICE_CONS_COLS = ["cons_splice_acceptor_variant", "cons_splice_donor_variant"]
     keep_cols = (
-        ["varId", "identifier", "geneSymbol", "HGVSc", "HGVSp"]
-        + SCORE_COLS + SPLICE_CONS_COLS
+        ["varId", "identifier", "geneSymbol", "HGVSc", "HGVSp"] + SCORE_COLS + SPLICE_CONS_COLS
     )
 
     DISPLAY_ORDER = [
-        "CADD_phred", "CADD_PHRED", "CADD_worst", "DANN_score", "REVEL_score", "M_CAP_score",
-        "Polyphen2_HDIV_score", "Polyphen2_HVAR_score", "SIFT_score", "MutationAssessor_score",
-        "FATHMM_score", "fathmm_MKL_coding_score", "GERPpp_RS", "phyloP100way_vertebrate",
-        "LRT_score", "LRT_Omega",
+        "CADD_phred",
+        "CADD_PHRED",
+        "CADD_worst",
+        "DANN_score",
+        "REVEL_score",
+        "M_CAP_score",
+        "Polyphen2_HDIV_score",
+        "Polyphen2_HVAR_score",
+        "SIFT_score",
+        "MutationAssessor_score",
+        "FATHMM_score",
+        "fathmm_MKL_coding_score",
+        "GERPpp_RS",
+        "phyloP100way_vertebrate",
+        "LRT_score",
+        "LRT_Omega",
     ]
-    insert_pos = DISPLAY_ORDER.index('GERPpp_RS')
+    insert_pos = DISPLAY_ORDER.index("GERPpp_RS")
 
     LLM_WORKERS = llm_config.get("num_parallel", 1)
 
@@ -279,38 +336,47 @@ def RunAgent(samplesheet, work_dir, llm_config, overwrite=False):
     else:
         print("1. Aggregating candidates per sample ...")
         per_sample_dfs = []
-        pbar = tqdm(samplesheet.itertuples(index=True), total=len(samplesheet),
-                    desc="Merging candidates")
+        pbar = tqdm(
+            samplesheet.itertuples(index=True), total=len(samplesheet), desc="Merging candidates"
+        )
         for row in pbar:
             sample_id = row.sampleID
             pbar.set_postfix(sample=sample_id)
-            
+
             feature_table = pd.read_feather(row.vartogene_feather_path, columns=keep_cols)
             cand_table = pd.read_feather(row.candidates_path)
-            cand_table = cand_table[cand_table['rank_InSilico'] <= DE_RANKING_THRESHOLD]
-            cand_table = feature_table[feature_table['varId'].isin(cand_table['varId'])].reset_index(drop=True)
-            
+            cand_table = cand_table[cand_table["rank_InSilico"] <= DE_RANKING_THRESHOLD]
+            cand_table = feature_table[
+                feature_table["varId"].isin(cand_table["varId"])
+            ].reset_index(drop=True)
+
             min_val = pd.to_numeric(cand_table["FATHMM_score"], errors="coerce").min()
-            fathmm_mode = "neg_is_damaging" if (pd.notna(min_val) and min_val < 0) else "high_is_damaging"
-            
+            fathmm_mode = (
+                "neg_is_damaging" if (pd.notna(min_val) and min_val < 0) else "high_is_damaging"
+            )
+
             agg_dict = {}
             for col in ["geneSymbol", "HGVSc", "HGVSp"]:
                 agg_dict[col] = first_nonempty
             for col in SCORE_COLS:
-                agg_dict[col] = (lambda s, col=col: agg_worst_value(col, s, fathmm_mode))
+                agg_dict[col] = lambda s, col=col: agg_worst_value(col, s, fathmm_mode)
             agg_dict["cons_splice_acceptor_variant"] = any_pos
             agg_dict["cons_splice_donor_variant"] = any_pos
-            
-            agg_df = cand_table.groupby("varId", sort=False, dropna=False).agg(agg_dict).reset_index()
-            agg_df["is_splice_cons"] = ((agg_df["cons_splice_acceptor_variant"].astype(int) |
-                                        agg_df["cons_splice_donor_variant"].astype(int)).astype(int))
+
+            agg_df = (
+                cand_table.groupby("varId", sort=False, dropna=False).agg(agg_dict).reset_index()
+            )
+            agg_df["is_splice_cons"] = (
+                agg_df["cons_splice_acceptor_variant"].astype(int)
+                | agg_df["cons_splice_donor_variant"].astype(int)
+            ).astype(int)
             agg_df = agg_df.drop(columns=SPLICE_CONS_COLS)
             agg_df["CADD_worst"] = agg_df[["CADD_phred", "CADD_PHRED"]].max(axis=1, skipna=True)
-            agg_df['identifier'] = sample_id
+            agg_df["identifier"] = sample_id
             per_sample_dfs.append(agg_df)
-        
+
         merged_table = pd.concat(per_sample_dfs, ignore_index=True, copy=False)
-        
+
         # Atomic write
         tmp = merged_dir / f".{merged_path.name}.tmp"
         merged_table.to_feather(tmp)
@@ -338,8 +404,12 @@ def RunAgent(samplesheet, work_dir, llm_config, overwrite=False):
                 llm_config["ollama_url"],
                 llm_config["temperature"],
                 llm_res_dir,
-                row.identifier, row.varId, row,
-                DISPLAY_ORDER, insert_pos, fathmm_note,
+                row.identifier,
+                row.varId,
+                row,
+                DISPLAY_ORDER,
+                insert_pos,
+                fathmm_note,
                 overwrite,
             )
             for row in merged_table.itertuples(index=False)

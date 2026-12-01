@@ -1,17 +1,14 @@
-from typing import List
-
 import pandas as pd
-
-from annotation.symptom_matching import clinVarSymMatch, hgmdSymMatch, omimSymMatch
-from annotation.curation_scoring import getCurationScore
 from annotation.conservation_scoring import getConservationScore
+from annotation.curation_scoring import getCurationScore
 from annotation.marrvel_score_recalc import (
-    load_raw_matrix,
-    omimCurate,
-    hgmdCurate,
     clinvarCurate,
     conservationCurate,
+    hgmdCurate,
+    load_raw_matrix,
+    omimCurate,
 )
+from annotation.symptom_matching import clinVarSymMatch, hgmdSymMatch, omimSymMatch
 
 
 def apply_curate_scores(
@@ -26,13 +23,13 @@ def apply_curate_scores(
     so the callbacks can do O(1) lookups instead of O(N) boolean filters
     on every variant row.
     """
-    #print("=== USING OPTIMIZED apply_curate_scores (NEW VERSION) ===")
-    
+    # print("=== USING OPTIMIZED apply_curate_scores (NEW VERSION) ===")
+
     # Pre-index for O(1) lookup. drop=False keeps the Pheno_ID column too.
     if not omim_hpo_score_df.index.name == "Pheno_ID":
         omim_hpo_score_df = omim_hpo_score_df.set_index("Pheno_ID", drop=False)
 
-    rows: List[dict] = []
+    rows: list[dict] = []
     for _, var_obj in annotate_info_df.iterrows():
         omimSymMatch(var_obj, omim_hpo_score_df, in_file_type)
         hgmdSymMatch(var_obj, hgmd_hpo_score_acc_df, hgmd_hpo_score_gene_df)
@@ -60,7 +57,7 @@ def apply_curate_scores(
 
 
 def apply_conservation_scores(annotate_info_df: pd.DataFrame, disease_inh: str) -> pd.DataFrame:
-    rows: List[dict] = []
+    rows: list[dict] = []
     for _, var_obj in annotate_info_df.iterrows():
         ret_list = getConservationScore(var_obj, disease_inh)
         rows.append(

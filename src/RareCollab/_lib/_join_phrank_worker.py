@@ -8,15 +8,14 @@ scores, writes gzipped TSV.
 Uses ProcessPoolExecutor for true parallelism (pure-Python pandas work
 is GIL-bound under threads).
 """
+
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
-import multiprocessing as mp
-
 from tqdm import tqdm
-from pathlib import Path
-from concurrent.futures import ProcessPoolExecutor, as_completed
-
-
 
 # ----------------------------------------------------------------------
 # Worker-local cache
@@ -30,12 +29,18 @@ def _init_join_phrank_worker(references, ref_ver):
     _JOIN_PHRANK_RESOURCES = prepare_join_phrank_resources(references, ref_ver)
 
 
-def _join_phrank_worker_run(scores_csv, phrank_txt, sample_id, work_dir,
-                            references, ref_ver, overwrite):
+def _join_phrank_worker_run(
+    scores_csv, phrank_txt, sample_id, work_dir, references, ref_ver, overwrite
+):
     """Worker entry point."""
     res = _JOIN_PHRANK_RESOURCES
     return JOIN_PHRANK(
-        scores_csv, phrank_txt, sample_id, work_dir, references, ref_ver,
+        scores_csv,
+        phrank_txt,
+        sample_id,
+        work_dir,
+        references,
+        ref_ver,
         clin_c=res["clin_c"],
         clin_nc=res["clin_nc"],
         hgmd_c=res["hgmd_c"],
@@ -67,25 +72,25 @@ def _interval_overlap_match(score_df, interval_df):
     [new_start, new_stop] on the same new_chr contains score_df.pos.
     Returns (i, j) index arrays into score_df and interval_df respectively,
     where for each pair, score_df.iloc[i] overlaps interval_df.iloc[j].
-    
+
     Replaces AIM's original np.where(N×M boolean matrix) approach with
     per-chrom interval lookup: O(N log M + matches) vs O(N*M) space and time.
     """
     if interval_df.shape[0] == 0:
         # No intervals to match — return empty
         return np.array([], dtype=int), np.array([], dtype=int)
-    
+
     # Group interval_df by chrom; within each chrom, sort by new_start.
     # Keep original interval_df row index alongside (start, stop) so we
     # can return the right j into the un-sorted interval_df.
     i_list = []
     j_list = []
-    
+
     # Note: a/ac MUST be in score_df row order (we want i to index into
     # score_df.iloc[...] directly).
     a = score_df["pos"].to_numpy()
     ac = score_df["chrom"].to_numpy()
-    
+
     # Group intervals by chrom
     for chrom, group in interval_df.groupby("new_chr", sort=False):
         # Sort this chrom's intervals by new_start
@@ -93,19 +98,19 @@ def _interval_overlap_match(score_df, interval_df):
         starts = sorted_group["new_start"].to_numpy()
         stops = sorted_group["new_stop"].to_numpy()
         orig_idx = sorted_group.index.to_numpy()  # positions in interval_df
-        
+
         # Find which score_df rows are on this chrom
         score_rows_on_chrom = np.where(ac == chrom)[0]
         if len(score_rows_on_chrom) == 0:
             continue
-        
+
         pos_on_chrom = a[score_rows_on_chrom]
-        
+
         # For each pos: binary-search for the last start <= pos
         # = number of intervals with start <= pos
         # All intervals [0:upper_bound[k]] are candidates.
         upper_bound = np.searchsorted(starts, pos_on_chrom, side="right")
-        
+
         # For each candidate, check stop >= pos. We do this per-variant.
         # Most variants have only a handful of candidates, so this is fast.
         for k, pos in enumerate(pos_on_chrom):
@@ -119,19 +124,20 @@ def _interval_overlap_match(score_df, interval_df):
                 score_row_idx = score_rows_on_chrom[k]
                 i_list.extend([score_row_idx] * len(matched_idx))
                 j_list.extend(matched_idx.tolist())
-    
+
     return np.array(i_list, dtype=int), np.array(j_list, dtype=int)
+
 
 def _add_c_nc(score_df, clin_c, clin_nc, hgmd_c, hgmd_nc):
     """
     Port of add_c_nc.py with O(N log M) interval lookup instead of O(N*M)
     broadcast (AIM's original constructs an N×M boolean matrix per noncoding
     table, which is the bottleneck for large chr-scale inputs).
-    
+
     Output identical to AIM's add_c_nc (verified bit-for-bit).
     """
     temp = score_df[["varId"]]
-    
+
     # clin_nc: region match (was np.where(N×M)) — now interval lookup
     i, j = _interval_overlap_match(score_df, clin_nc)
     clin = pd.concat(
@@ -141,7 +147,7 @@ def _add_c_nc(score_df, clin_c, clin_nc, hgmd_c, hgmd_nc):
         ],
         axis=1,
     )
-    
+
     # hgmd_nc: region match
     if hgmd_nc.shape[0] == 0:
         hgmd = hgmd_nc
@@ -154,7 +160,7 @@ def _add_c_nc(score_df, clin_c, clin_nc, hgmd_c, hgmd_nc):
             ],
             axis=1,
         )
-    
+
     # clin_c: exact merge
     merged = score_df.merge(
         clin_c.rename(columns={"new_chr": "chrom", "new_pos": "pos"}),
@@ -162,7 +168,7 @@ def _add_c_nc(score_df, clin_c, clin_nc, hgmd_c, hgmd_nc):
         on=["chrom", "pos", "ref", "alt"],
     )
     merged = merged.merge(clin, how="left", on="varId")
-    
+
     # hgmd_c: exact merge or NaN
     if hgmd_c.shape[0] == 0:
         merged["c_HGMD_Exp"] = np.nan
@@ -174,15 +180,16 @@ def _add_c_nc(score_df, clin_c, clin_nc, hgmd_c, hgmd_nc):
             how="left",
             on=["chrom", "pos", "ref", "alt"],
         )
-    
+
     # hgmd_nc: merge or NaN
     if hgmd_nc.shape[0] == 0:
         merged["nc_HGMD_Exp"] = np.nan
         merged["nc_RANKSCORE"] = np.nan
     else:
         merged = merged.merge(hgmd, how="left", on="varId")
-    
+
     return merged
+
 
 def join_phrank_output(scores_csv_path, sample_id, work_dir):
     """
@@ -191,14 +198,23 @@ def join_phrank_output(scores_csv_path, sample_id, work_dir):
     Shared with the parallel dispatcher so it can tell what is already done
     without opening a process pool.
     """
-    scores_basename = Path(scores_csv_path).name[:-len(".csv")]
-    return (Path(work_dir) / "features" / str(sample_id)
-            / f"{scores_basename}.txt.gz")
+    scores_basename = Path(scores_csv_path).name[: -len(".csv")]
+    return Path(work_dir) / "features" / str(sample_id) / f"{scores_basename}.txt.gz"
 
-def JOIN_PHRANK(scores_csv_path, phrank_txt_path, sample_id, work_dir,
-                references, ref_ver,
-                clin_c=None, clin_nc=None, hgmd_c=None, hgmd_nc=None,
-                overwrite=True):
+
+def JOIN_PHRANK(
+    scores_csv_path,
+    phrank_txt_path,
+    sample_id,
+    work_dir,
+    references,
+    ref_ver,
+    clin_c=None,
+    clin_nc=None,
+    hgmd_c=None,
+    hgmd_nc=None,
+    overwrite=True,
+):
     """
     Direct port of AIM's JOIN_PHRANK Nextflow process (generate_new_matrix_2.py
     + add_c_nc.py inlined).
@@ -267,8 +283,9 @@ def JOIN_PHRANK(scores_csv_path, phrank_txt_path, sample_id, work_dir,
 # ----------------------------------------------------------------------
 # Parallel orchestrator
 # ----------------------------------------------------------------------
-def run_join_phrank_parallel(samplesheet, work_dir, references, ref_ver,
-                             max_workers, overwrite=True):
+def run_join_phrank_parallel(
+    samplesheet, work_dir, references, ref_ver, max_workers, overwrite=True
+):
     """
     Run JOIN_PHRANK in parallel across (sample, chr) tasks using
     ProcessPoolExecutor. Each worker process loads merge_expand tables
@@ -305,16 +322,22 @@ def run_join_phrank_parallel(samplesheet, work_dir, references, ref_ver,
         for row, scores_csv in pending:
             future = ex.submit(
                 _join_phrank_worker_run,
-                scores_csv, row.phrank_txt_path,
-                row.sampleID, work_dir, references, ref_ver,
+                scores_csv,
+                row.phrank_txt_path,
+                row.sampleID,
+                work_dir,
+                references,
+                ref_ver,
                 overwrite,
             )
-            tasks.append({
-                "index": row.Index,
-                "sampleID": row.sampleID,
-                "scores_csv": scores_csv,
-                "future": future,
-            })
+            tasks.append(
+                {
+                    "index": row.Index,
+                    "sampleID": row.sampleID,
+                    "scores_csv": scores_csv,
+                    "future": future,
+                }
+            )
 
         with tqdm(total=len(tasks), desc="JOIN PHRANK") as pbar:
             future_to_task = {t["future"]: t for t in tasks}
@@ -326,7 +349,9 @@ def run_join_phrank_parallel(samplesheet, work_dir, references, ref_ver,
                     ok += 1
                 except Exception as e:
                     fail += 1
-                    print(f"\n[ERROR] JOIN_PHRANK failed for {task['sampleID']} / {task['scores_csv']}")
+                    print(
+                        f"\n[ERROR] JOIN_PHRANK failed for {task['sampleID']} / {task['scores_csv']}"
+                    )
                     print(f"[ERROR] {type(e).__name__}: {e}")
                 pbar.update(1)
                 pbar.set_postfix(done=ok, fail=fail)

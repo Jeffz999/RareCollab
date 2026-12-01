@@ -1,5 +1,5 @@
 import argparse
-from typing import Optional, Sequence
+from collections.abc import Sequence
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -31,9 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-diseaseInh", "--diseaseInh", help="Provide disease Inheritance: AD, AR, XD, XR"
     )
-    parser.add_argument(
-        "-genomeRef", "--genomeRef", help="Provide genome ref: hg19, hg38"
-    )
+    parser.add_argument("-genomeRef", "--genomeRef", help="Provide genome ref: hg19, hg38")
     parser.add_argument(
         "-enableLIT",
         "--enableLIT",
@@ -49,7 +47,7 @@ def check_user_args(args: argparse.Namespace) -> None:
     return None
 
 
-def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = build_parser()
     args = parser.parse_args(argv)
     check_user_args(args)

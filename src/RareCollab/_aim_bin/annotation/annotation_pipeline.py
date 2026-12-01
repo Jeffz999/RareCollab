@@ -1,11 +1,12 @@
 import re
+
 import pandas as pd
 
-from .variant_models import Variant
 from .clinical_flatfile_sources import (
     getClinVarUsingMarrvelFlatFile,
     getHGMDUsingFlatFile,
 )
+from .variant_models import Variant
 
 
 def getAnnotateInfoRow_3_1(row, genomeRef):
@@ -134,9 +135,7 @@ def getAnnotateInfoRow_3_1(row, genomeRef):
         for ro in row.clinvar_CLNSIGCONF.split("|_"):
             temp = ro.split("(")
             clin_dict[temp[0]] = int(temp[1][0])
-        PLP_sum = clin_dict.get("Pathogenic", 0) + clin_dict.get(
-            "Likely_pathogenic", 0
-        )
+        PLP_sum = clin_dict.get("Pathogenic", 0) + clin_dict.get("Likely_pathogenic", 0)
         varObj.clin_dict = clin_dict
         varObj.clin_PLP = PLP_sum
         varObj.clin_PLP_perc = PLP_sum / sum(clin_dict.values())
@@ -153,9 +152,7 @@ def getAnnotateInfoRow_3_1(row, genomeRef):
     if row.SpliceAI_pred != "-":
         varObj.spliceAI = row.SpliceAI_pred
         temp = row.SpliceAI_pred.split("|")
-        varObj.spliceAImax = max(
-            float(temp[1]), float(temp[2]), float(temp[3]), float(temp[4])
-        )
+        varObj.spliceAImax = max(float(temp[1]), float(temp[2]), float(temp[3]), float(temp[4]))
     else:
         varObj.spliceAI = "-"
         varObj.spliceAImax = "-"
@@ -174,7 +171,7 @@ def getAnnotateInfoRow_3_2(varObj, decipherSortedDf):
     decipherVarFound = 0
     deletionObs = "-"
     chromVal = int(varObj.chrom)
-    posVal = int(varObj.pos)
+    posVal = int(varObj.pos)  # noqa: F841
     startVal = int(varObj.start)
     stopVal = int(varObj.stop)
 
@@ -259,8 +256,14 @@ def getAnnotateInfoRow_3_4(varObj, omimGeneSortedDf):
             phenoMimList.append(str(phenoMim))
 
     omimRet = [
-        varFound, geneFound, omimDict, omimGeneDict, omimAlleleDict,
-        phenoList, phenoInhList, phenoMimList,
+        varFound,
+        geneFound,
+        omimDict,
+        omimGeneDict,
+        omimAlleleDict,
+        phenoList,
+        phenoInhList,
+        phenoMimList,
     ]
     return {
         "omimVarFound": omimRet[0],
@@ -306,15 +309,15 @@ def getAnnotateInfoRow_3_6(varObj, hgmdHPOScoreGeneSortedDf):
 
 
 def getAnnotateInfoRows_3(
-        vepDf,
-        genomeRef,
-        clinvarGeneDf,
-        clinvarAlleleDf,
-        omimGeneSortedDf,
-        omimAlleleList,
-        hgmdHPOScoreGeneSortedDf,
-        decipherSortedDf,
-        gnomadMetricsGeneSortedDf,
+    vepDf,
+    genomeRef,
+    clinvarGeneDf,
+    clinvarAlleleDf,
+    omimGeneSortedDf,
+    omimAlleleList,
+    hgmdHPOScoreGeneSortedDf,
+    decipherSortedDf,
+    gnomadMetricsGeneSortedDf,
 ):
     """
     OPTIMIZATION: iterate vepDf ONCE. For each row, call f1 to build varObj,
@@ -324,7 +327,7 @@ def getAnnotateInfoRows_3(
     assembled in the same order, so column order in the output DataFrame
     matches f1's columns first then f2..f6.
     """
-    #print("=== USING SINGLE-PASS getAnnotateInfoRows_3 (NEW VERSION) ===")
+    # print("=== USING SINGLE-PASS getAnnotateInfoRows_3 (NEW VERSION) ===")
 
     results = []
     for _, row in vepDf.iterrows():

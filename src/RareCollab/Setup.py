@@ -1,26 +1,31 @@
 #!/usr/bin/env python
-# coding: utf-8
 
 import os
 import re
-import sys
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import time
-import requests
-import signal
 from pathlib import Path
 
 import pandas as pd
+import requests
 
-from ._lib._references import (
-    AimReferences, PhrankReferences, OmimReferences,
-    GnomadReferences, VepReferences, SingularityImages,
-    FastaReferences, RareCollabReferences,
-)
 from ._lib._cpu import get_available_cpus as _get_available_cpus
-        
+from ._lib._references import (
+    AimReferences,
+    FastaReferences,
+    GnomadReferences,
+    OmimReferences,
+    PhrankReferences,
+    RareCollabReferences,
+    SingularityImages,
+    VepReferences,
+)
+
+
 def RecommendWorkerConfig(samplesheet):
     """
     Auto-recommend parallelism settings based on available CPUs and number of
@@ -31,7 +36,7 @@ def RecommendWorkerConfig(samplesheet):
 
     split_workers = min(n_samples, n_cpus, 12)
     vep_fork = 12
-    vep_workers = max(1, min(n_samples, 2*n_cpus // vep_fork))
+    vep_workers = max(1, min(n_samples, 2 * n_cpus // vep_fork))
     hpo_workers = min(n_samples, n_cpus, 12)
     modules_workers = min(n_cpus, 24)
 
@@ -41,7 +46,7 @@ def RecommendWorkerConfig(samplesheet):
     merge_workers = min(n_samples, n_cpus, 12)
     vartogene_workers = min(n_samples, n_cpus, 12)
 
-    #--------------------------------------------------
+    # --------------------------------------------------
     candidates_workers = min(n_samples, n_cpus, 12)
     database_clinvar_filter_workers = min(n_samples, n_cpus, 12)
 
@@ -61,12 +66,13 @@ def RecommendWorkerConfig(samplesheet):
         "database_clinvar_filter_workers": database_clinvar_filter_workers,
     }
 
+
 def PrepareSingularityImages(ref_dir, include_ollama=True):
     """
     Pull/build Singularity images. The cache directory is persistent across
     batches; place it next to the reference bundle (e.g. ref_dir/singularity_cache).
     """
-    if not CheckRequiredTools(mute = True):
+    if not CheckRequiredTools(mute=True):
         print("\nSingularity image preparation stopped because required tools are missing.")
         return
 
@@ -132,33 +138,29 @@ def PrepareSingularityImages(ref_dir, include_ollama=True):
 
     print("\nAll Singularity images are ready.")
     return SingularityImages(vep=results["vep"], ollama=results.get("ollama"))
-    
+
+
 def _validate_reference_inputs(references):
     required_paths = [
         references.chrmap_file,
         references.ensembl_to_location_file,
         references.ensembl_to_symbol_file,
-
         references.ref_annot_dir,
         references.ref_var_tier_dir,
         references.ref_merge_expand_dir,
         references.ref_mod5_diffusion_dir,
-
         references.phrank.dagfile,
         references.phrank.disease_annotation,
         references.phrank.gene_annotation,
         references.phrank.disease_gene,
-
         references.omim.omim_hgmd_phen,
         references.omim.omim_obo,
         references.omim.omim_genemap2,
         references.omim.omim_pheno,
-
         references.gnomad.genome_vcf,
         references.gnomad.genome_tbi,
         references.gnomad.exome_vcf,
         references.gnomad.exome_tbi,
-
         references.vep.cache_dir,
         references.vep.plugins_dir,
         references.vep.custom_gnomad,
@@ -169,11 +171,10 @@ def _validate_reference_inputs(references):
         references.vep.plugin_spliceai_indel,
         references.vep.plugin_cadd,
         references.vep.plugin_dbnsfp,
-
         references.rarecollab.gencode_annot,
         references.rarecollab.mane_transcript,
         references.rarecollab.moe_model,
-        references.rarecollab.clinvar_feather, 
+        references.rarecollab.clinvar_feather,
         references.rarecollab.omim_disease,
         references.rarecollab.hpo_lib,
         references.rarecollab.hpo_genes,
@@ -186,10 +187,8 @@ def _validate_reference_inputs(references):
 
     if missing:
         missing_text = "\n".join(f"  - {path}" for path in missing)
-        raise FileNotFoundError(
-            "Missing required AIM reference dependency paths:\n"
-            f"{missing_text}"
-        )
+        raise FileNotFoundError(f"Missing required AIM reference dependency paths:\n{missing_text}")
+
 
 def ResolveReferenceInputs(ref_dir, ref_ver):
     ref_dir = Path(ref_dir)
@@ -221,35 +220,45 @@ def ResolveReferenceInputs(ref_dir, ref_ver):
 
     references = AimReferences(
         chrmap_file=ref_dir / "bcf_annotate" / "chrmap.txt",
-        ensembl_to_location_file=ref_dir / "phrank" / ref_ver / f"{ref_assembly}_symbol_to_location.txt",
+        ensembl_to_location_file=ref_dir
+        / "phrank"
+        / ref_ver
+        / f"{ref_assembly}_symbol_to_location.txt",
         ensembl_to_symbol_file=ref_dir / "phrank" / ref_ver / "ensembl_to_symbol.txt",
-
         ref_annot_dir=ref_dir / "annotate",
         ref_var_tier_dir=ref_dir / "var_tier",
         ref_merge_expand_dir=ref_dir / "merge_expand",
         ref_mod5_diffusion_dir=ref_dir / "mod5_diffusion",
-
         phrank=PhrankReferences(
             dagfile=ref_dir / "phrank" / ref_ver / "child_to_parent.txt",
             disease_annotation=ref_dir / "phrank" / ref_ver / "disease_to_pheno.txt",
             gene_annotation=ref_dir / "phrank" / ref_ver / "gene_to_phenotype.txt",
             disease_gene=ref_dir / "phrank" / ref_ver / "disease_to_gene.txt",
         ),
-
         omim=OmimReferences(
             omim_hgmd_phen=ref_dir / "omim_annotate" / ref_ver / "HGMD_phen.tsv",
             omim_obo=ref_dir / "omim_annotate" / "hp.obo",
             omim_genemap2=ref_dir / "omim_annotate" / ref_ver / "genemap2_v2022.rds",
             omim_pheno=ref_dir / "omim_annotate" / ref_ver / "HPO_OMIM.tsv",
         ),
-
         gnomad=GnomadReferences(
-            genome_vcf=ref_dir / "filter_vep" / ref_ver / f"gnomad.{ref_ver}.blacklist.genomes.vcf.gz",
-            genome_tbi=ref_dir / "filter_vep" / ref_ver / f"gnomad.{ref_ver}.blacklist.genomes.vcf.gz.tbi",
-            exome_vcf=ref_dir / "filter_vep" / ref_ver / f"gnomad.{ref_ver}.blacklist.exomes.vcf.gz",
-            exome_tbi=ref_dir / "filter_vep" / ref_ver / f"gnomad.{ref_ver}.blacklist.exomes.vcf.gz.tbi",
+            genome_vcf=ref_dir
+            / "filter_vep"
+            / ref_ver
+            / f"gnomad.{ref_ver}.blacklist.genomes.vcf.gz",
+            genome_tbi=ref_dir
+            / "filter_vep"
+            / ref_ver
+            / f"gnomad.{ref_ver}.blacklist.genomes.vcf.gz.tbi",
+            exome_vcf=ref_dir
+            / "filter_vep"
+            / ref_ver
+            / f"gnomad.{ref_ver}.blacklist.exomes.vcf.gz",
+            exome_tbi=ref_dir
+            / "filter_vep"
+            / ref_ver
+            / f"gnomad.{ref_ver}.blacklist.exomes.vcf.gz.tbi",
         ),
-
         vep=VepReferences(
             cache_dir=vep_ref_dir,
             plugins_dir=vep_ref_dir / "Plugins",
@@ -263,25 +272,24 @@ def ResolveReferenceInputs(ref_dir, ref_ver):
             plugin_dbnsfp=vep_ref_dir / vep_dbnsfp_name,
             index_files=tuple(sorted(vep_ref_dir.glob("*.tbi"))),
         ),
-
         rarecollab=RareCollabReferences(
             gencode_annot=ref_dir / "rarecollab" / "gencode_annot.feather",
             gene_ranges=ref_dir / "rarecollab" / "gene_ranges.tsv",
             mane_transcript=ref_dir / "rarecollab" / "mane_transcript.feather",
             moe_model=ref_dir / "rarecollab" / "MoE_finalized.pt",
-            clinvar_feather=ref_dir / "rarecollab" / "ClinVarVCF.feather", 
+            clinvar_feather=ref_dir / "rarecollab" / "ClinVarVCF.feather",
             omim_disease=ref_dir / "rarecollab" / "OMIM_Disease_Description.tsv",
             hpo_lib=ref_dir / "rarecollab" / "hp.obo",
             hpo_genes=ref_dir / "rarecollab" / "HPO_genes_to_phenotype.txt",
             clingen_dosage=ref_dir / "rarecollab" / "ClinGen_Dosage_Info.csv",
         ),
-
-        aim_bin_dir=aim_bin_dir
+        aim_bin_dir=aim_bin_dir,
     )
 
     _validate_reference_inputs(references)
 
     return references
+
 
 def CheckRequiredTools(need_rna=False, mute=False):
     """
@@ -302,17 +310,17 @@ def CheckRequiredTools(need_rna=False, mute=False):
     Returns True only if everything that was checked is available (and, for
     FRASER, new enough), else False.
     """
-    MIN_FRASER = "1.99.0"   # first FRASER 2.0 release
+    MIN_FRASER = "1.99.0"  # first FRASER 2.0 release
 
     dna_tools = {
-        "samtools":    "conda install -y -c conda-forge -c bioconda samtools",
-        "gatk":        "conda install -y -c conda-forge -c bioconda gatk4",
-        "wget":        "conda install -y -c conda-forge wget",
-        "gunzip":      "conda install -y -c conda-forge gzip",
-        "file":        "conda install -y -c conda-forge file",
-        "bgzip":       "conda install -y -c conda-forge -c bioconda htslib",
-        "tabix":       "conda install -y -c conda-forge -c bioconda htslib",
-        "bcftools":    "conda install -y -c conda-forge -c bioconda bcftools",
+        "samtools": "conda install -y -c conda-forge -c bioconda samtools",
+        "gatk": "conda install -y -c conda-forge -c bioconda gatk4",
+        "wget": "conda install -y -c conda-forge wget",
+        "gunzip": "conda install -y -c conda-forge gzip",
+        "file": "conda install -y -c conda-forge file",
+        "bgzip": "conda install -y -c conda-forge -c bioconda htslib",
+        "tabix": "conda install -y -c conda-forge -c bioconda htslib",
+        "bcftools": "conda install -y -c conda-forge -c bioconda bcftools",
         "singularity": "conda install -y -c conda-forge singularityce",
     }
     # FRASER 2.0; installing it also pulls OUTRIDER in as a dependency.
@@ -358,8 +366,9 @@ def CheckRequiredTools(need_rna=False, mute=False):
                 print(f"Rscript: {rscript}")
                 # show R version too (FRASER 2.0 needs R >= 4.3)
                 rv = subprocess.run(
-                    [rscript, "-e", 'cat(as.character(getRversion()))'],
-                    capture_output=True, text=True,
+                    [rscript, "-e", "cat(as.character(getRversion()))"],
+                    capture_output=True,
+                    text=True,
                 )
                 if rv.returncode == 0 and rv.stdout.strip():
                     print(f"R version: {rv.stdout.strip()}")
@@ -368,11 +377,11 @@ def CheckRequiredTools(need_rna=False, mute=False):
             r_expr = (
                 'if (!requireNamespace("FRASER", quietly=TRUE)) {'
                 '  cat("MISSING")'
-                '} else {'
+                "} else {"
                 '  v <- packageVersion("FRASER");'
                 f'  if (v >= numeric_version("{MIN_FRASER}")) cat("OK:", as.character(v), sep="")'
                 '  else cat("OLD:", as.character(v), sep="")'
-                '}'
+                "}"
             )
             out = subprocess.run([rscript, "-e", r_expr], capture_output=True, text=True)
 
@@ -391,7 +400,9 @@ def CheckRequiredTools(need_rna=False, mute=False):
                 elif status.startswith("OLD:"):
                     old_ver = status[4:]
                     if not mute:
-                        print(f"FRASER: {old_ver} is too old (need >= {MIN_FRASER}, i.e. FRASER 2.0)")
+                        print(
+                            f"FRASER: {old_ver} is too old (need >= {MIN_FRASER}, i.e. FRASER 2.0)"
+                        )
                         print("  FRASER 1.x has a different output schema and is not supported.")
                     rna_missing["FRASER"] = fraser_install
                 else:  # MISSING or anything unexpected
@@ -444,6 +455,7 @@ def CheckRequiredTools(need_rna=False, mute=False):
         return dna_ok
     return dna_ok and rna_ok
 
+
 def BuildReferenceIndex(ref_ver, ref_dir):
     """
     Locate and validate the reference genome files, in both contig naming
@@ -480,21 +492,19 @@ def BuildReferenceIndex(ref_ver, ref_dir):
             can be fixed in one pass rather than one error at a time.
     """
     if ref_ver not in {"hg19", "hg38"}:
-        raise ValueError(
-            f"Unsupported ref_ver: {ref_ver}. Expected 'hg19' or 'hg38'."
-        )
+        raise ValueError(f"Unsupported ref_ver: {ref_ver}. Expected 'hg19' or 'hg38'.")
 
     ref_dir = Path(ref_dir)
     ensembl_dir = ref_dir / "ref_human_genome"
     ucsc_dir = ref_dir / "ref_human_genome_UCSC"
 
     paths = {
-        "fasta":      ensembl_dir / f"final_{ref_ver}.fa",
-        "fai":        ensembl_dir / f"final_{ref_ver}.fa.fai",
-        "dict":       ensembl_dir / f"final_{ref_ver}.dict",
+        "fasta": ensembl_dir / f"final_{ref_ver}.fa",
+        "fai": ensembl_dir / f"final_{ref_ver}.fa.fai",
+        "dict": ensembl_dir / f"final_{ref_ver}.dict",
         "fasta_ucsc": ucsc_dir / f"final_{ref_ver}.fa",
-        "fai_ucsc":   ucsc_dir / f"final_{ref_ver}.fa.fai",
-        "dict_ucsc":  ucsc_dir / f"final_{ref_ver}.dict",
+        "fai_ucsc": ucsc_dir / f"final_{ref_ver}.fa.fai",
+        "dict_ucsc": ucsc_dir / f"final_{ref_ver}.dict",
     }
 
     print("Checking reference genome files ...")
@@ -518,8 +528,10 @@ def BuildReferenceIndex(ref_ver, ref_dir):
     # and GATK's complaint about it names neither file. Comparing contig counts
     # catches a mismatched pair without relying on modification times, which
     # copying a bundle around does not preserve reliably.
-    for label, fai, dic in (("Ensembl", paths["fai"], paths["dict"]),
-                            ("UCSC", paths["fai_ucsc"], paths["dict_ucsc"])):
+    for label, fai, dic in (
+        ("Ensembl", paths["fai"], paths["dict"]),
+        ("UCSC", paths["fai_ucsc"], paths["dict_ucsc"]),
+    ):
         n_fai = sum(1 for _ in open(fai))
         n_dict = sum(1 for line in open(dic) if line.startswith("@SQ"))
         if n_fai != n_dict:
@@ -538,6 +550,7 @@ def BuildReferenceIndex(ref_ver, ref_dir):
 
     return FastaReferences(**paths)
 
+
 def _ResolveRNAColumn(df, column):
     """
     Ensure `column` exists on df and holds only allowed, lowercased values.
@@ -549,7 +562,7 @@ def _ResolveRNAColumn(df, column):
     'auto' is resolved from the BAM later, during RNA preprocessing.
     """
     allowed_by_column = {
-        "strand":    ("unstranded", "forward", "reverse", "auto"),
+        "strand": ("unstranded", "forward", "reverse", "auto"),
         "pairedEnd": ("yes", "no", "auto"),
     }
     allowed = allowed_by_column[column]
@@ -641,7 +654,7 @@ def LoadSamplesheet(csv_path, fulfill_empty_hpo=False):
     print("All required columns are found.")
 
     # Check empty sampleID
-    empty_sample_mask = (df["sampleID"].isna() | (df["sampleID"].astype(str).str.strip() == ""))
+    empty_sample_mask = df["sampleID"].isna() | (df["sampleID"].astype(str).str.strip() == "")
     if empty_sample_mask.any():
         bad_rows = (df.index[empty_sample_mask] + 2).tolist()
         raise ValueError(f"Samplesheet contains empty sampleID values at rows: {bad_rows}")
@@ -650,7 +663,13 @@ def LoadSamplesheet(csv_path, fulfill_empty_hpo=False):
     sample_id_pattern = re.compile(r"^[A-Za-z0-9._-]+$")
     invalid_sample_mask = ~df["sampleID"].astype(str).str.strip().str.match(sample_id_pattern)
     if invalid_sample_mask.any():
-        bad_entries = [{"row": int(idx + 2), "sampleID": str(df.loc[idx, "sampleID"]),} for idx in df.index[invalid_sample_mask]]
+        bad_entries = [
+            {
+                "row": int(idx + 2),
+                "sampleID": str(df.loc[idx, "sampleID"]),
+            }
+            for idx in df.index[invalid_sample_mask]
+        ]
         raise ValueError(
             "Samplesheet contains invalid sampleID values.\n"
             "sampleID will be used as a directory and filename, so it may only contain:\n"
@@ -664,7 +683,7 @@ def LoadSamplesheet(csv_path, fulfill_empty_hpo=False):
     duplicated = df.loc[df["sampleID"].duplicated(), "sampleID"].tolist()
     if duplicated:
         raise ValueError(f"Samplesheet contains duplicated sampleID values: {duplicated}")
-    print('No empty or duplicated sample ID')
+    print("No empty or duplicated sample ID")
 
     # ---- Optional sex column ----
     # Created when absent, the way strand and pairedEnd are, so everything
@@ -674,10 +693,12 @@ def LoadSamplesheet(csv_path, fulfill_empty_hpo=False):
     SEXES = {"male", "female", "unknown"}
     if "sex" not in df.columns:
         df["sex"] = "unknown"
-        print("No sex column found; all samples treated as sex=unknown. "
-              "Variants on X and Y outside the pseudoautosomal regions cannot "
-              "be interpreted without it - add a sex column with "
-              "male / female / unknown to enable them.")
+        print(
+            "No sex column found; all samples treated as sex=unknown. "
+            "Variants on X and Y outside the pseudoautosomal regions cannot "
+            "be interpreted without it - add a sex column with "
+            "male / female / unknown to enable them."
+        )
     else:
         df["sex"] = df["sex"].fillna("unknown").astype(str).str.strip().str.lower()
         df.loc[df["sex"] == "", "sex"] = "unknown"
@@ -687,12 +708,15 @@ def LoadSamplesheet(csv_path, fulfill_empty_hpo=False):
             raise ValueError(
                 f"Samplesheet has unrecognised sex values at rows {bad_rows}: "
                 f"{sorted(set(df.loc[bad_sex, 'sex']))}. "
-                f"Use one of {sorted(SEXES)}.")
+                f"Use one of {sorted(SEXES)}."
+            )
         n_unknown = int((df["sex"] == "unknown").sum())
         if n_unknown:
-            print(f"  {n_unknown} sample(s) with sex=unknown; their variants "
-                  f"on X and Y outside the pseudoautosomal regions will be "
-                  f"reported as uninterpretable")
+            print(
+                f"  {n_unknown} sample(s) with sex=unknown; their variants "
+                f"on X and Y outside the pseudoautosomal regions will be "
+                f"reported as uninterpretable"
+            )
 
     # ---- Optional rna_path column ----
     has_rna_col = "rna_path" in df.columns
@@ -704,12 +728,14 @@ def LoadSamplesheet(csv_path, fulfill_empty_hpo=False):
             has_rna_col = False
         else:
             n_with_rna = int((~rna_empty_mask).sum())
-            print(f"rna_path column present; {n_with_rna}/{len(df)} sample(s) have an RNA path, the rest left empty.")
+            print(
+                f"rna_path column present; {n_with_rna}/{len(df)} sample(s) have an RNA path, the rest left empty."
+            )
     else:
         print("No rna_path column found; proceeding without RNA.")
 
     # ---- Optional strand / pairedEnd columns (RNA only) ----
-# ---- Optional strand / pairedEnd columns (RNA only) ----
+    # ---- Optional strand / pairedEnd columns (RNA only) ----
     if has_rna_col:
         df = _ResolveRNAColumn(df, "strand")
         df = _ResolveRNAColumn(df, "pairedEnd")
@@ -741,7 +767,9 @@ def LoadSamplesheet(csv_path, fulfill_empty_hpo=False):
             else:
                 rna_path = Path(str(rna_raw).strip())
                 if not rna_path.exists():
-                    raise FileNotFoundError(f"RNA file not found for sample {sample_id}: {rna_path}")
+                    raise FileNotFoundError(
+                        f"RNA file not found for sample {sample_id}: {rna_path}"
+                    )
 
         # ---- Check HPO path string ----
         if pd.isna(hpo_raw) or str(hpo_raw).strip() == "":
@@ -752,7 +780,9 @@ def LoadSamplesheet(csv_path, fulfill_empty_hpo=False):
         # ---- HPO file handling ----
         if not hpo_path.exists():
             if fulfill_empty_hpo:
-                print(f"HPO file not found for sample {sample_id}, creating default HPO file with HP:0000001: {hpo_path}")
+                print(
+                    f"HPO file not found for sample {sample_id}, creating default HPO file with HP:0000001: {hpo_path}"
+                )
                 hpo_path.parent.mkdir(parents=True, exist_ok=True)
                 with open(hpo_path, "w") as f:
                     f.write("HP:0000001\n")
@@ -764,7 +794,7 @@ def LoadSamplesheet(csv_path, fulfill_empty_hpo=False):
         invalid_lines = []
         valid_count = 0
 
-        with open(hpo_path, "r") as f:
+        with open(hpo_path) as f:
             for line_num, line in enumerate(f, start=1):
                 term = line.strip()
 
@@ -790,7 +820,9 @@ def LoadSamplesheet(csv_path, fulfill_empty_hpo=False):
 
         if valid_count == 0:
             if fulfill_empty_hpo:
-                print(f"HPO file is empty for sample {sample_id}, creating default HPO file with HP:0000001: {hpo_path}")
+                print(
+                    f"HPO file is empty for sample {sample_id}, creating default HPO file with HP:0000001: {hpo_path}"
+                )
                 with open(hpo_path, "w") as f:
                     f.write("HP:0000001\n")
             else:
@@ -799,13 +831,14 @@ def LoadSamplesheet(csv_path, fulfill_empty_hpo=False):
                     f"{sample_id}: {hpo_path}"
                 )
 
-    print('All VCF files are found.')
-    print('All HPO files are found and validated.')
+    print("All VCF files are found.")
+    print("All HPO files are found and validated.")
     if has_rna_col:
-        print('rna_path column kept; provided RNA files validated, empty rows left as-is.')
+        print("rna_path column kept; provided RNA files validated, empty rows left as-is.")
         print("strand / pairedEnd resolved; 'auto' entries will be detected from the BAM.")
 
     return df
+
 
 def LoadRNABackground(csv_path, existing_sample_ids=None):
     """
@@ -859,9 +892,7 @@ def LoadRNABackground(csv_path, existing_sample_ids=None):
     print("All required columns are found.")
 
     # Keep the required columns plus the optional RNA library-layout ones
-    keep_cols = ["sampleID", "rna_path"] + [
-        c for c in ("strand", "pairedEnd") if c in df.columns
-    ]
+    keep_cols = ["sampleID", "rna_path"] + [c for c in ("strand", "pairedEnd") if c in df.columns]
     ignored = [c for c in df.columns if c not in keep_cols]
     if ignored:
         print(f"Ignoring extra column(s): {ignored}")
@@ -934,6 +965,7 @@ def LoadRNABackground(csv_path, existing_sample_ids=None):
     print(f"{len(df)} background RNA file(s) found and kept.")
     return df[["sampleID", "rna_path", "strand", "pairedEnd"]].reset_index(drop=True)
 
+
 def CheckLLMServer(ollama_url, model_name=None, timeout=5):
     """
     Confirm a server answers and, if asked, that it holds the model.
@@ -957,17 +989,20 @@ def CheckLLMServer(ollama_url, model_name=None, timeout=5):
         ) from exc
 
     models = [m.get("name", "") for m in response.json().get("models", [])]
-    if model_name and not any(m == model_name or m.startswith(f"{model_name}:")
-                              for m in models):
+    if model_name and not any(m == model_name or m.startswith(f"{model_name}:") for m in models):
         raise RuntimeError(
             f"{url} is running but does not hold {model_name!r}. It has: "
             f"{models or '(none)'}. Pull it with `ollama pull {model_name}` "
-            f"on that machine.")
+            f"on that machine."
+        )
 
-    print(f"LLM server ready: {url}"
-          + (f"; model={model_name}" if model_name else "")
-          + f"; {len(models)} model(s) available")
+    print(
+        f"LLM server ready: {url}"
+        + (f"; model={model_name}" if model_name else "")
+        + f"; {len(models)} model(s) available"
+    )
     return models
+
 
 def LoadTrioSheet(csv_path, samplesheet):
     """
@@ -1036,7 +1071,8 @@ def LoadTrioSheet(csv_path, samplesheet):
     if bad.any():
         raise ValueError(
             f"Trio sheet has unknown relation values at rows {rows_of(bad)}: "
-            f"{sorted(set(df.loc[bad, 'relation']))}. Use one of {sorted(RELATIONS)}.")
+            f"{sorted(set(df.loc[bad, 'relation']))}. Use one of {sorted(RELATIONS)}."
+        )
 
     # A probandID that resolves to nothing annotates nothing, and would do so
     # without a word. One typo would cost a whole family, so it is an error.
@@ -1046,7 +1082,8 @@ def LoadTrioSheet(csv_path, samplesheet):
         raise ValueError(
             f"Trio sheet rows {rows_of(unknown_proband)} name probandIDs that "
             f"are not in the main samplesheet: "
-            f"{sorted(set(df.loc[unknown_proband, 'probandID']))}")
+            f"{sorted(set(df.loc[unknown_proband, 'probandID']))}"
+        )
 
     dup = df["sampleID"].duplicated(keep=False)
     if dup.any():
@@ -1054,28 +1091,32 @@ def LoadTrioSheet(csv_path, samplesheet):
             f"Trio sheet has duplicate sampleIDs at rows {rows_of(dup)}: "
             f"{sorted(set(df.loc[dup, 'sampleID']))}. "
             f"One row per relative; a relative of two probands needs two "
-            f"distinct sampleIDs.")
+            f"distinct sampleIDs."
+        )
 
     for rel in ("father", "mother"):
         counts = df[df["relation"] == rel].groupby("probandID").size()
         many = counts[counts > 1]
         if len(many):
-            raise ValueError(
-                f"These probands have more than one {rel}: {list(many.index)}")
+            raise ValueError(f"These probands have more than one {rel}: {list(many.index)}")
 
     missing_vcf = ~df["vcf_path"].map(lambda p: Path(p).exists())
     if missing_vcf.any():
         raise ValueError(
             f"Trio sheet rows {rows_of(missing_vcf)} point at VCF files that "
-            f"do not exist: {df.loc[missing_vcf, 'vcf_path'].tolist()}")
+            f"do not exist: {df.loc[missing_vcf, 'vcf_path'].tolist()}"
+        )
 
     # A missing index only costs speed - the scan falls back to reading the
     # whole file - so it is a warning, not an error.
     no_index = ~df["vcf_path"].map(
-        lambda p: Path(str(p) + ".tbi").exists() or Path(str(p) + ".csi").exists())
+        lambda p: Path(str(p) + ".tbi").exists() or Path(str(p) + ".csi").exists()
+    )
     if no_index.any():
-        print(f"  WARNING: no .tbi/.csi index beside {int(no_index.sum())} VCF(s); "
-              f"those will be scanned linearly, which is slow for a gVCF:")
+        print(
+            f"  WARNING: no .tbi/.csi index beside {int(no_index.sum())} VCF(s); "
+            f"those will be scanned linearly, which is slow for a gVCF:"
+        )
         for p in df.loc[no_index, "vcf_path"]:
             print(f"    {p}")
 
@@ -1089,12 +1130,15 @@ def LoadTrioSheet(csv_path, samplesheet):
     if bad_sex.any():
         raise ValueError(
             f"Trio sheet has unknown sex values at rows {rows_of(bad_sex)}: "
-            f"{sorted(set(df.loc[bad_sex, 'sex']))}. Use one of {sorted(SEXES)}.")
+            f"{sorted(set(df.loc[bad_sex, 'sex']))}. Use one of {sorted(SEXES)}."
+        )
     for rel, implied in IMPLIED_SEX.items():
         wrong = (df["relation"] == rel) & (df["sex"] != implied) & (df["sex"] != "unknown")
         if wrong.any():
-            print(f"  WARNING: rows {rows_of(wrong)} are '{rel}' but sex is not "
-                  f"'{implied}'; check the row is not describing someone else")
+            print(
+                f"  WARNING: rows {rows_of(wrong)} are '{rel}' but sex is not "
+                f"'{implied}'; check the row is not describing someone else"
+            )
         df.loc[df["relation"] == rel, "sex"] = implied
 
     if "affected" not in df.columns:
@@ -1106,22 +1150,23 @@ def LoadTrioSheet(csv_path, samplesheet):
         raise ValueError(
             f"Trio sheet has unknown affected values at rows {rows_of(bad_aff)}: "
             f"{sorted(set(df.loc[bad_aff, 'affected']))}. "
-            f"Use one of {sorted(AFFECTED)}.")
+            f"Use one of {sorted(AFFECTED)}."
+        )
 
     df = df[["probandID", "relation", "sampleID", "vcf_path", "sex", "affected"]]
 
-    print(f"Trio sheet: {len(df)} relative(s) for "
-          f"{df['probandID'].nunique()} of {len(known)} proband(s)")
+    print(
+        f"Trio sheet: {len(df)} relative(s) for "
+        f"{df['probandID'].nunique()} of {len(known)} proband(s)"
+    )
     for pid, sub in df.groupby("probandID"):
         have = ", ".join(sorted(sub["relation"]))
         print(f"  {pid}: {have}")
     silent = sorted(known - set(df["probandID"]))
     if silent:
-        print(f"  no relatives supplied for {len(silent)} proband(s): "
-              f"{', '.join(silent)}")
+        print(f"  no relatives supplied for {len(silent)} proband(s): {', '.join(silent)}")
 
     return df
-
 
 
 OLLAMA_CONTAINER = "docker://ollama/ollama:0.18.0"
@@ -1157,9 +1202,10 @@ def _login_env(*modules):
     loads = "".join(f"module load {m} 2>/dev/null; " for m in modules)
     try:
         # env -0, not env: a value may legitimately contain a newline.
-        probe = subprocess.run(["bash", "-lc", f"{loads}env -0"],
-                               text=True, capture_output=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
+        probe = subprocess.run(
+            ["bash", "-lc", f"{loads}env -0"], text=True, capture_output=True, timeout=60
+        )
+    except OSError, subprocess.SubprocessError:
         probe = None
 
     changed = {}
@@ -1193,13 +1239,22 @@ def _container_exec(container_exec=None):
     raise RuntimeError(
         "No singularity or apptainer, in this environment or in a login "
         "shell. Pass container_exec='/path/to/singularity'; "
-        "`which singularity` in a terminal gives the path.")
+        "`which singularity` in a terminal gives the path."
+    )
 
 
 def LaunchLLMServer(
-    partition="", nodelist=None, port=12321, num_parallel=2,
-    model_name="gpt-oss:20b", job_name="ollama_server", log_dir="",
-    timeout_seconds=300, mem="64G", cpus_per_task=4, gpus=1,
+    partition="",
+    nodelist=None,
+    port=12321,
+    num_parallel=2,
+    model_name="gpt-oss:20b",
+    job_name="ollama_server",
+    log_dir="",
+    timeout_seconds=300,
+    mem="64G",
+    cpus_per_task=4,
+    gpus=1,
 ):
     """
     Launch an Ollama LLM server via SLURM + Singularity, wait until ready,
@@ -1233,13 +1288,15 @@ def LaunchLLMServer(
             f"No sbatch in this environment or in a login shell, so this host "
             f"({os.uname().nodename}) cannot submit SLURM jobs. Run from a "
             f"submit host, or serve on this machine with "
-            f"Setup.LaunchLocalLLMServer(container=Setup.OLLAMA_CONTAINER).")
+            f"Setup.LaunchLocalLLMServer(container=Setup.OLLAMA_CONTAINER)."
+        )
 
     singularity_bin = shutil.which("singularity", path=search)
     if singularity_bin is None:
         raise RuntimeError(
             f"No singularity in this environment or in a login shell; the "
-            f"batch script needs it to run {OLLAMA_CONTAINER}.")
+            f"batch script needs it to run {OLLAMA_CONTAINER}."
+        )
 
     nodelist_line = f"#SBATCH --nodelist={nodelist}" if nodelist else ""
 
@@ -1283,22 +1340,31 @@ set -euo pipefail
 
     # Submit job
     try:
-        result = subprocess.run(["sbatch", "--parsable", script_path],
-                                check=True, text=True, capture_output=True, env=slurm_env)
+        result = subprocess.run(
+            ["sbatch", "--parsable", script_path],
+            check=True,
+            text=True,
+            capture_output=True,
+            env=slurm_env,
+        )
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"sbatch failed:\n{exc.stderr}") from exc
 
     job_id = result.stdout.strip().split(";")[0]
-    print(f"Submitted SLURM job id: {job_id}, mem={mem}, gpus={gpus}, "
-          f"waiting for it to start ...")
+    print(f"Submitted SLURM job id: {job_id}, mem={mem}, gpus={gpus}, waiting for it to start ...")
 
     # Wait for job to enter RUNNING state
     start = time.time()
     node = None
 
     while time.time() - start < timeout_seconds:
-        q = subprocess.run(["squeue", "-j", job_id, "-h", "-o", "%T|%N|%R"],
-                           check=True, text=True, capture_output=True, env=slurm_env)
+        q = subprocess.run(
+            ["squeue", "-j", job_id, "-h", "-o", "%T|%N|%R"],
+            check=True,
+            text=True,
+            capture_output=True,
+            env=slurm_env,
+        )
         output = q.stdout.strip()
         elapsed = int(time.time() - start)
 
@@ -1308,32 +1374,37 @@ set -euo pipefail
                 node = node_field
                 print(f"Job RUNNING on node: {node}")
                 break
-            if state in {"FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL",
-                         "OUT_OF_MEMORY"}:
-                raise RuntimeError(f"SLURM job {job_id} entered state={state}; "
-                                   f"reason={reason}. Log: {log_path}")
-            print(f"  [{elapsed}s] state={state}, reason={reason}, waiting ...",
-                  flush=True)
+            if state in {"FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY"}:
+                raise RuntimeError(
+                    f"SLURM job {job_id} entered state={state}; reason={reason}. Log: {log_path}"
+                )
+            print(f"  [{elapsed}s] state={state}, reason={reason}, waiting ...", flush=True)
         else:
             # Job may already have exited and disappeared from squeue.
             status = subprocess.run(
-                ["sacct", "-j", job_id, "--noheader", "--parsable2",
-                 "--format=State,ExitCode"],
-                check=False, text=True, capture_output=True, env=slurm_env)
+                ["sacct", "-j", job_id, "--noheader", "--parsable2", "--format=State,ExitCode"],
+                check=False,
+                text=True,
+                capture_output=True,
+                env=slurm_env,
+            )
             status_text = status.stdout.strip()
             if status_text:
-                raise RuntimeError(f"Job {job_id} left squeue before becoming "
-                                   f"ready. Status:\n{status_text}\n"
-                                   f"Log: {log_path}")
-            print(f"  [{elapsed}s] job not currently visible in squeue",
-                  flush=True)
+                raise RuntimeError(
+                    f"Job {job_id} left squeue before becoming "
+                    f"ready. Status:\n{status_text}\n"
+                    f"Log: {log_path}"
+                )
+            print(f"  [{elapsed}s] job not currently visible in squeue", flush=True)
 
         time.sleep(3)
     else:
         subprocess.run(["scancel", job_id], check=False, env=slurm_env)
-        raise TimeoutError(f"Job {job_id} did not start within "
-                           f"{timeout_seconds} seconds and was cancelled. "
-                           f"Check SLURM reason and log: {log_path}")
+        raise TimeoutError(
+            f"Job {job_id} did not start within "
+            f"{timeout_seconds} seconds and was cancelled. "
+            f"Check SLURM reason and log: {log_path}"
+        )
 
     # Wait for Ollama API and requested model
     ollama_url = f"http://{node}:{port}"
@@ -1346,23 +1417,42 @@ set -euo pipefail
                 models = [m.get("name", "") for m in response.json().get("models", [])]
                 if model_name in models or any(model_name in n for n in models):
                     print(f"LLM server ready: {ollama_url}; model={model_name}")
-                    return {"model_name": model_name, "ollama_url": ollama_url,
-                            "num_parallel": num_parallel, "job_id": job_id,
-                            "node": node, "mem": mem, "gpus": gpus}
-                print(f"Ollama is running, but {model_name} is not loaded yet. "
-                      f"Available models: {models}", flush=True)
+                    return {
+                        "model_name": model_name,
+                        "ollama_url": ollama_url,
+                        "num_parallel": num_parallel,
+                        "job_id": job_id,
+                        "node": node,
+                        "mem": mem,
+                        "gpus": gpus,
+                    }
+                print(
+                    f"Ollama is running, but {model_name} is not loaded yet. "
+                    f"Available models: {models}",
+                    flush=True,
+                )
         except requests.exceptions.RequestException:
             pass
 
         time.sleep(5)
 
     subprocess.run(["scancel", job_id], check=False, env=slurm_env)
-    raise TimeoutError(f"Ollama did not become ready within {timeout_seconds} "
-                       f"seconds. Job {job_id} was cancelled. Log: {log_path}")
+    raise TimeoutError(
+        f"Ollama did not become ready within {timeout_seconds} "
+        f"seconds. Job {job_id} was cancelled. Log: {log_path}"
+    )
 
-def LaunchLocalLLMServer(model_name="gpt-oss:20b", port=12321, num_parallel=2,
-                         log_dir="", timeout_seconds=600, host="127.0.0.1",
-                         container=None, container_exec=None):
+
+def LaunchLocalLLMServer(
+    model_name="gpt-oss:20b",
+    port=12321,
+    num_parallel=2,
+    log_dir="",
+    timeout_seconds=600,
+    host="127.0.0.1",
+    container=None,
+    container_exec=None,
+):
     """
     Start an Ollama server on this machine and wait until it holds the model.
 
@@ -1414,15 +1504,31 @@ def LaunchLocalLLMServer(model_name="gpt-oss:20b", port=12321, num_parallel=2,
         # --nv only where there is a driver to bind: it fails outright on a
         # CPU-only host, and the message says nothing about GPUs.
         nv = ["--nv"] if shutil.which("nvidia-smi") else []
-        serve_cmd = [exe, "exec", *nv,
-                     "--env", f"OLLAMA_HOST={host}:{port}",
-                     "--env", f"OLLAMA_NUM_PARALLEL={num_parallel}",
-                     container, "ollama", "serve"]
+        serve_cmd = [
+            exe,
+            "exec",
+            *nv,
+            "--env",
+            f"OLLAMA_HOST={host}:{port}",
+            "--env",
+            f"OLLAMA_NUM_PARALLEL={num_parallel}",
+            container,
+            "ollama",
+            "serve",
+        ]
         # The client only has to reach the server, which shares the host's
         # network namespace, so this one needs neither a GPU nor a parallelism
         # setting - the server already has both.
-        pull_cmd = [exe, "exec", "--env", f"OLLAMA_HOST={host}:{port}",
-                    container, "ollama", "pull", model_name]
+        pull_cmd = [
+            exe,
+            "exec",
+            "--env",
+            f"OLLAMA_HOST={host}:{port}",
+            container,
+            "ollama",
+            "pull",
+            model_name,
+        ]
     else:
         serve_cmd = ["ollama", "serve"]
         pull_cmd = ["ollama", "pull", model_name]
@@ -1438,16 +1544,17 @@ def LaunchLocalLLMServer(model_name="gpt-oss:20b", port=12321, num_parallel=2,
                 f"it with `curl -fsSL https://ollama.com/install.sh | sh`, "
                 f"serve it from the image instead with "
                 f"container=Setup.OLLAMA_CONTAINER, or pass ollama_url to "
-                f"Setup.LLMConfig if a server runs somewhere else.")
+                f"Setup.LLMConfig if a server runs somewhere else."
+            )
 
         log_path.parent.mkdir(parents=True, exist_ok=True)
         env = {**pull_env, "OLLAMA_NUM_PARALLEL": str(num_parallel)}
         # start_new_session so the server outlives the notebook kernel: a
         # restart should not take a loaded 20B model down with it.
         with open(log_path, "ab") as handle:
-            proc = subprocess.Popen(serve_cmd, env=env,
-                                    stdout=handle, stderr=subprocess.STDOUT,
-                                    start_new_session=True)
+            proc = subprocess.Popen(
+                serve_cmd, env=env, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True
+            )
         pid, reused = proc.pid, False
         print(f"Started ollama serve (pid {pid}); log: {log_path}", flush=True)
 
@@ -1455,8 +1562,8 @@ def LaunchLocalLLMServer(model_name="gpt-oss:20b", port=12321, num_parallel=2,
         while time.time() - start < timeout_seconds:
             if proc.poll() is not None:
                 raise RuntimeError(
-                    f"ollama serve exited with code {proc.returncode}. "
-                    f"Log: {log_path}")
+                    f"ollama serve exited with code {proc.returncode}. Log: {log_path}"
+                )
             try:
                 requests.get(f"{url}/api/tags", timeout=2).raise_for_status()
                 break
@@ -1464,11 +1571,13 @@ def LaunchLocalLLMServer(model_name="gpt-oss:20b", port=12321, num_parallel=2,
                 time.sleep(2)
         else:
             raise TimeoutError(
-                f"Ollama did not answer at {url} within {timeout_seconds}s. "
-                f"Log: {log_path}")
+                f"Ollama did not answer at {url} within {timeout_seconds}s. Log: {log_path}"
+            )
 
-    held = [m.get("name", "") for m in
-            requests.get(f"{url}/api/tags", timeout=10).json().get("models", [])]
+    held = [
+        m.get("name", "")
+        for m in requests.get(f"{url}/api/tags", timeout=10).json().get("models", [])
+    ]
     if not any(m == model_name or m.startswith(f"{model_name}:") for m in held):
         # Streamed to the notebook rather than captured: a multi-gigabyte
         # download with no output is indistinguishable from a hang.
@@ -1476,12 +1585,19 @@ def LaunchLocalLLMServer(model_name="gpt-oss:20b", port=12321, num_parallel=2,
         if subprocess.run(pull_cmd, env=pull_env).returncode:
             raise RuntimeError(
                 f"`ollama pull {model_name}` failed. Check the name against "
-                f"`ollama list` or the model library.")
+                f"`ollama list` or the model library."
+            )
 
     CheckLLMServer(url, model_name)
-    return {"model_name": model_name, "ollama_url": url,
-            "num_parallel": num_parallel, "pid": pid, "node": host,
-            "reused": reused}
+    return {
+        "model_name": model_name,
+        "ollama_url": url,
+        "num_parallel": num_parallel,
+        "pid": pid,
+        "node": host,
+        "reused": reused,
+    }
+
 
 def StopLLMServer(server):
     """
@@ -1501,15 +1617,13 @@ def StopLLMServer(server):
         return
 
     if server.get("job_id"):
-        subprocess.run(["scancel", str(server["job_id"])], check=True,
-                       env=slurm_env)
+        subprocess.run(["scancel", str(server["job_id"])], check=True, env=slurm_env)
         print(f"Cancelled SLURM job {server['job_id']}")
         return
 
     pid = server.get("pid")
     if pid is None:
-        print("This server was already running when RareCollab found it; "
-              "leaving it alone.")
+        print("This server was already running when RareCollab found it; leaving it alone.")
         return
 
     # The process group, not the process: start_new_session made it a leader,
@@ -1530,19 +1644,21 @@ def StopLLMServer(server):
     os.killpg(os.getpgid(pid), signal.SIGKILL)
     print(f"Stopped ollama (pid {pid}, needed SIGKILL)")
 
-def LLMConfig(model_name="gpt-oss:20b",
-              ollama_url="http://127.0.0.1:12321",
-              num_parallel=1,
-              temperature=0.7,
-              ):
+
+def LLMConfig(
+    model_name="gpt-oss:20b",
+    ollama_url="http://127.0.0.1:12321",
+    num_parallel=1,
+    temperature=0.7,
+):
     """
     Build a single-LLM config dict for one or all agents.
-    
+
     Args:
         model_name: Ollama model identifier (e.g., 'gpt-oss:20b').
         ollama_url: Ollama server endpoint, including scheme and port.
         temperature: LLM sampling temperature.
-    
+
     Returns:
         dict with keys 'model_name', 'ollama_url', 'temperature'.
     """

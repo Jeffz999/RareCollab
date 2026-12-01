@@ -1,40 +1,48 @@
 #!/usr/bin/env python
-# coding: utf-8
 
-import re
-import os
 import json
+import os
+import re
 import time
+import xml.etree.ElementTree as ET
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from io import StringIO
+from pathlib import Path
+
+import pandas as pd
 import pronto
 import requests
-import pandas as pd
-import xml.etree.ElementTree as ET
-from pathlib import Path
-from collections import defaultdict
-from tqdm import tqdm
 from Bio import Entrez, Medline
-from io import StringIO
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from tqdm import tqdm
 
-#↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓
-#↓-↓-Preprocessing-↓-↓
+
+# ↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓
+# ↓-↓-Preprocessing-↓-↓
 def p_to_label(p: float) -> str:
-    if p == 1.0: return "Obligate"
-    if p == 0.0: return "Excluded"
-    if 0.80 <= p < 1.0: return "Very frequent"
-    if 0.30 <= p < 0.80: return "Frequent"
-    if 0.05 <= p < 0.30: return "Occasional"
-    if 0.01 <= p < 0.05: return "Very rare"
+    if p == 1.0:
+        return "Obligate"
+    if p == 0.0:
+        return "Excluded"
+    if 0.80 <= p < 1.0:
+        return "Very frequent"
+    if 0.30 <= p < 0.80:
+        return "Frequent"
+    if 0.05 <= p < 0.30:
+        return "Occasional"
+    if 0.01 <= p < 0.05:
+        return "Very rare"
     return "Very rare"
+
 
 def to_num_den(freq: str):
     TERM_TO_P = {
-        "HP:0040280": 1.00,   # Obligate
-        "HP:0040281": 0.90,   # Very frequent
-        "HP:0040282": 0.55,   # Frequent
-        "HP:0040283": 0.17,   # Occasional
+        "HP:0040280": 1.00,  # Obligate
+        "HP:0040281": 0.90,  # Very frequent
+        "HP:0040282": 0.55,  # Frequent
+        "HP:0040283": 0.17,  # Occasional
         "HP:0040284": 0.025,  # Very rare
-        "HP:0040285": 0.00,   # Excluded
+        "HP:0040285": 0.00,  # Excluded
     }
     if freq == "-":
         return 0.0, 0.0, 0
@@ -44,10 +52,11 @@ def to_num_den(freq: str):
         return num, den, 1
     if freq.endswith("%"):
         den = 6.0
-        num = float(freq[:-1])/100 * den
+        num = float(freq[:-1]) / 100 * den
         return num, den, 1
     m, n = freq.split("/")
     return float(int(m)), float(int(n)), 1
+
 
 def build_gene2hpo(df: pd.DataFrame) -> dict[str, str]:
     tmp = df[["gene_symbol", "hpo_id", "hpo_name", "frequency"]].copy()
@@ -63,9 +72,17 @@ def build_gene2hpo(df: pd.DataFrame) -> dict[str, str]:
         has=("has", "max"),
     )
 
-    grp["entry"] = grp.apply(lambda r: f"{r.hpo_name} (Frequency not specified)" if (r.has == 0 or r.den == 0) else f"{r.hpo_name} ({p_to_label(r.num / r.den)})", axis=1)
+    grp["entry"] = grp.apply(
+        lambda r: (
+            f"{r.hpo_name} (Frequency not specified)"
+            if (r.has == 0 or r.den == 0)
+            else f"{r.hpo_name} ({p_to_label(r.num / r.den)})"
+        ),
+        axis=1,
+    )
 
     return grp.groupby("gene_symbol")["entry"].apply(lambda s: ", ".join(s)).to_dict()
+
 
 def _parse_patient_hpo_terms(samplesheet, hpo_obo_path, hpo_dir, overwrite):
     """
@@ -73,7 +90,7 @@ def _parse_patient_hpo_terms(samplesheet, hpo_obo_path, hpo_dir, overwrite):
     """
     save_file = hpo_dir / "Patients_HPO_Term.json"
     if save_file.exists() and not overwrite:
-        with open(save_file, "r", encoding="utf-8") as f:
+        with open(save_file, encoding="utf-8") as f:
             return json.load(f)
 
     print("  Decoding HPO ontology ...")
@@ -86,21 +103,21 @@ def _parse_patient_hpo_terms(samplesheet, hpo_obo_path, hpo_dir, overwrite):
 
         if not hpo_path.exists():
             print(f"  HPO file not found for {sample_id}: {hpo_path} — using HP:0000001 default")
-            patient_hpo_dict[sample_id] = [('HP:0000001', 'All', 0)]
+            patient_hpo_dict[sample_id] = [("HP:0000001", "All", 0)]
             continue
 
         with hpo_path.open("r", encoding="utf-8") as f:
             hpo_ids = [line.strip() for line in f if line.strip()]
 
-        if (len(hpo_ids) == 1 and hpo_ids[0] == 'HP:0000001') or len(hpo_ids) < 1:
-            patient_hpo_dict[sample_id] = [('HP:0000001', 'All', 0)]
+        if (len(hpo_ids) == 1 and hpo_ids[0] == "HP:0000001") or len(hpo_ids) < 1:
+            patient_hpo_dict[sample_id] = [("HP:0000001", "All", 0)]
         else:
             for hpo_id in hpo_ids:
                 if hpo_id in HPO_dict:
                     patient_hpo_dict[sample_id].append((hpo_id, HPO_dict[hpo_id].name, 1))
 
         if len(patient_hpo_dict[sample_id]) < 1:
-            patient_hpo_dict[sample_id] = [('HP:0000001', 'All', 0)]
+            patient_hpo_dict[sample_id] = [("HP:0000001", "All", 0)]
             print(f"  No valid HPO terms for {sample_id} — using HP:0000001 default")
 
     # Atomic write
@@ -111,22 +128,23 @@ def _parse_patient_hpo_terms(samplesheet, hpo_obo_path, hpo_dir, overwrite):
 
     return patient_hpo_dict
 
+
 def Preprocessing(samplesheet, work_dir, references, overwrite=False):
     """
     Prepare phenotype reference data for downstream phenotype agents.
-    
+
     Pipeline:
       1. Merge candidate gene tables across samples.
       2. Parse each patient's HPO terms via samplesheet hpo_path column.
       3. Build HPO gene-to-phenotype map.
       4. Build OMIM gene-to-clinical-features map.
-    
+
     Outputs in work_dir/Agents/Phenotype/:
         PatientCandGene/MergedFile.feather
         HPO/Patient_HPO_Dict.json
         HPO/HPO_MAP.json
         HPO/OMIM_MAP.json
-    
+
     Args:
         samplesheet: Must contain sampleID, candidates_path, hpo_path columns.
         work_dir: Pipeline work directory.
@@ -137,8 +155,7 @@ def Preprocessing(samplesheet, work_dir, references, overwrite=False):
     for col in ("candidates_path", "hpo_path"):
         if col not in samplesheet.columns:
             raise ValueError(
-                f"samplesheet missing '{col}' column. "
-                f"Run upstream pipeline steps first."
+                f"samplesheet missing '{col}' column. Run upstream pipeline steps first."
             )
 
     work_dir = Path(work_dir)
@@ -155,9 +172,8 @@ def Preprocessing(samplesheet, work_dir, references, overwrite=False):
         print("  Merged data detected, loading.")
     else:
         merged_data = []
-        for row in tqdm(samplesheet.itertuples(index=True),
-                        total=len(samplesheet), desc="Merging"):
-            df = pd.read_feather(row.candidates_path, columns=['identifier', 'geneSymbol'])
+        for row in tqdm(samplesheet.itertuples(index=True), total=len(samplesheet), desc="Merging"):
+            df = pd.read_feather(row.candidates_path, columns=["identifier", "geneSymbol"])
             df = df.drop_duplicates().reset_index(drop=True)
             merged_data.append(df)
         merged_data = pd.concat(merged_data, ignore_index=True, copy=False)
@@ -174,12 +190,14 @@ def Preprocessing(samplesheet, work_dir, references, overwrite=False):
         print("  Patient HPO dict detected, skipping.")
     else:
         patient_dict = _parse_patient_hpo_terms(
-            samplesheet, references.rarecollab.hpo_lib, hpo_dir, overwrite,
+            samplesheet,
+            references.rarecollab.hpo_lib,
+            hpo_dir,
+            overwrite,
         )
         # Build sample_id → "term1, term2, ..." string
         patient_hpo_term_dict = {
-            sample_id: ", ".join(t[1] for t in tuples)
-            for sample_id, tuples in patient_dict.items()
+            sample_id: ", ".join(t[1] for t in tuples) for sample_id, tuples in patient_dict.items()
         }
 
         tmp = hpo_dir / f".{patient_hpo_dict_path.name}.tmp"
@@ -208,14 +226,17 @@ def Preprocessing(samplesheet, work_dir, references, overwrite=False):
         print("  OMIM MAP detected, skipping.")
     else:
         df = pd.read_table(references.rarecollab.omim_disease)
-        df = df[['gene_symbol', 'Phenotypes', 'Clinical Features']].copy()
+        df = df[["gene_symbol", "Phenotypes", "Clinical Features"]].copy()
         df = df.dropna(subset=["Clinical Features"]).reset_index(drop=True)
         omim_gene_map = (
             df.assign(
                 _cf=lambda d: d["Clinical Features"].str.replace("\n\n", "\n", regex=False),
                 _txt=lambda d: (
-                    d["gene_symbol"] + " causes " + d["Phenotypes"].astype(str)
-                    + ".\nClinical Features: " + d["_cf"]
+                    d["gene_symbol"]
+                    + " causes "
+                    + d["Phenotypes"].astype(str)
+                    + ".\nClinical Features: "
+                    + d["_cf"]
                 ).str.strip(),
             )
             .groupby("gene_symbol")["_txt"]
@@ -240,14 +261,21 @@ def Preprocessing(samplesheet, work_dir, references, overwrite=False):
 
     print("--Phenotype Preprocessing DONE--\n")
     return samplesheet
-#↑-↑-Preprocessing-↑-↑
-#↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑
 
-#↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓
-#↓-↓-↓-HPO Agent-↓-↓-↓
+
+# ↑-↑-Preprocessing-↑-↑
+# ↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑
+
+
+# ↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓
+# ↓-↓-↓-HPO Agent-↓-↓-↓
 def build_prompt_HPO_agent(gene: str, patient_terms: str, hpo_gene_des: str) -> str:
     patient_block = patient_terms if patient_terms else "No patient phenotype terms provided."
-    hpo_block = (hpo_gene_des if (hpo_gene_des and hpo_gene_des.strip()) else f"No documented phenotype from HPO for {gene}.")
+    hpo_block = (
+        hpo_gene_des
+        if (hpo_gene_des and hpo_gene_des.strip())
+        else f"No documented phenotype from HPO for {gene}."
+    )
 
     prompt = f"""You are a clinical genomics assistant. Your goal is to assess how well a candidate gene's known phenotypes match a patient's phenotype profile.
 
@@ -341,10 +369,18 @@ Definition of Vaild Frequency Term:
 
     return prompt
 
-def hpo_llm_one(model_name, ollama_url, temperature,
-                llm_dir, sample_id, gene,
-                patient_terms, hpo_gene_des,
-                overwrite=False):
+
+def hpo_llm_one(
+    model_name,
+    ollama_url,
+    temperature,
+    llm_dir,
+    sample_id,
+    gene,
+    patient_terms,
+    hpo_gene_des,
+    overwrite=False,
+):
     """
     Call LLM for one (sample, gene) HPO evaluation. Atomic write of txt + json.
     Includes 3-retry JSON parsing because reasoning may be long/bullet-formatted.
@@ -363,7 +399,9 @@ def hpo_llm_one(model_name, ollama_url, temperature,
         patient_terms = ""
 
     prompt_text = build_prompt_HPO_agent(
-        gene=gene, patient_terms=patient_terms, hpo_gene_des=hpo_gene_des,
+        gene=gene,
+        patient_terms=patient_terms,
+        hpo_gene_des=hpo_gene_des,
     )
 
     if not prompt_path.exists():
@@ -374,7 +412,7 @@ def hpo_llm_one(model_name, ollama_url, temperature,
 
     if have_answer:
         return 1
-    
+
     payload = {
         "model": model_name,
         "prompt": prompt_text,
@@ -402,8 +440,8 @@ def hpo_llm_one(model_name, ollama_url, temperature,
             f"Last output: {last_output[:200]}..."
         )
 
-    conclusion = obj.get('Conclusion', 'Not Fit')
-    reasoning_line = obj.get('Reasoning', 'comply_error')
+    conclusion = obj.get("Conclusion", "Not Fit")
+    reasoning_line = obj.get("Reasoning", "comply_error")
     final_text = f"{reasoning_line}\nConclusion: {conclusion}\n"
 
     # Atomic write
@@ -412,8 +450,8 @@ def hpo_llm_one(model_name, ollama_url, temperature,
     os.replace(tmp_txt, output_txt)
 
     tmp_json = output_json.parent / f".{output_json.name}.tmp"
-    obj.setdefault('Reasoning', 'comply_error')
-    obj.setdefault('Conclusion', 'Not Fit')
+    obj.setdefault("Reasoning", "comply_error")
+    obj.setdefault("Conclusion", "Not Fit")
     with tmp_json.open("w", encoding="utf-8") as f:
         json.dump(obj, f)
     os.replace(tmp_json, output_json)
@@ -451,10 +489,7 @@ def RunAgent_HPO(samplesheet, work_dir, llm_config, overwrite=False):
         (hpo_map_path, "HPO_MAP.json"),
     ]:
         if not p.exists():
-            raise ValueError(
-                f"{name} not found at {p}. "
-                f"Run PhenotypeAgent.Preprocessing first."
-            )
+            raise ValueError(f"{name} not found at {p}. Run PhenotypeAgent.Preprocessing first.")
 
     print("Loading preprocessed phenotype data ...")
     merged_data = pd.read_feather(merged_path)
@@ -477,7 +512,8 @@ def RunAgent_HPO(samplesheet, work_dir, llm_config, overwrite=False):
                 llm_config["ollama_url"],
                 llm_config["temperature"],
                 llm_dir,
-                row.identifier, row.geneSymbol,
+                row.identifier,
+                row.geneSymbol,
                 patient_hpo_term_dict.get(row.identifier, ""),
                 hpo_map.get(row.geneSymbol, ""),
                 overwrite,
@@ -500,15 +536,21 @@ def RunAgent_HPO(samplesheet, work_dir, llm_config, overwrite=False):
     print("--Phenotype HPO Agent DONE--\n")
     return samplesheet
 
-#↑-↑-↑-HPO Agent-↑-↑-↑
-#↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑
 
-#↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-
-#↓-↓-↓-OMIM Agent-↓-↓-↓
+# ↑-↑-↑-HPO Agent-↑-↑-↑
+# ↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑
+
+
+# ↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-
+# ↓-↓-↓-OMIM Agent-↓-↓-↓
 def build_prompt_OMIM_agent(gene: str, patient_hpo: str, omim_entries: str) -> str:
-    patient_block = patient_hpo if (patient_hpo and patient_hpo.strip()) else "No patient phenotype terms provided."
+    patient_block = (
+        patient_hpo
+        if (patient_hpo and patient_hpo.strip())
+        else "No patient phenotype terms provided."
+    )
     # Note: by construction, omim_entries should be non-empty here.
-    omim_block = "\n\n".join([f"{i+1}.\n{s}" for i, s in enumerate(omim_entries)])
+    omim_block = "\n\n".join([f"{i + 1}.\n{s}" for i, s in enumerate(omim_entries)])
     prompt = f"""You are a clinical genomics assistant. Your task is to assess whether this gene's OMIM Clinical Features match the patient's phenotype.
 
 Inputs
@@ -577,6 +619,7 @@ class _PromptPlaceholders(dict):
 
 _PROMPTS = ("HPO", "OMIM", "Literature")
 
+
 def ShowPrompt(which=None):
     """
     Print one of this agent's prompts, with the per-case parts marked.
@@ -592,35 +635,50 @@ def ShowPrompt(which=None):
     if which not in _PROMPTS:
         if which is not None:
             print(f"Unknown prompt: {which!r}\n")
-        print(f"PhenotypeAgent sends {len(_PROMPTS)} prompts: "
-              f"{', '.join(repr(p) for p in _PROMPTS)}\n"
-              f"  ShowPrompt('{_PROMPTS[0]}')")
+        print(
+            f"PhenotypeAgent sends {len(_PROMPTS)} prompts: "
+            f"{', '.join(repr(p) for p in _PROMPTS)}\n"
+            f"  ShowPrompt('{_PROMPTS[0]}')"
+        )
         return
 
     if which == "HPO":
-        print(build_prompt_HPO_agent(
-            gene="<GENE>",
-            patient_terms="<HP:0001250, HP:0001263, ...>",
-            hpo_gene_des="<HPO terms annotated to this gene>",
-        ))
+        print(
+            build_prompt_HPO_agent(
+                gene="<GENE>",
+                patient_terms="<HP:0001250, HP:0001263, ...>",
+                hpo_gene_des="<HPO terms annotated to this gene>",
+            )
+        )
     elif which == "OMIM":
-        print(build_prompt_OMIM_agent(
-            "<GENE>",
-            "<HP:0001250, HP:0001263, ...>",
-            "<OMIM entries for this gene>",
-        ))
+        print(
+            build_prompt_OMIM_agent(
+                "<GENE>",
+                "<HP:0001250, HP:0001263, ...>",
+                "<OMIM entries for this gene>",
+            )
+        )
     else:
-        print(build_prompt_Literature_agent(
-            gene="<GENE>",
-            phenotype_text="<HP:0001250, HP:0001263, ...>",
-            lit_items=[_PromptPlaceholders()],
-        ))
+        print(
+            build_prompt_Literature_agent(
+                gene="<GENE>",
+                phenotype_text="<HP:0001250, HP:0001263, ...>",
+                lit_items=[_PromptPlaceholders()],
+            )
+        )
 
 
-def omim_llm_one(model_name, ollama_url, temperature,
-                 llm_dir, sample_id, gene,
-                 patient_terms, omim_entries,
-                 overwrite=False):
+def omim_llm_one(
+    model_name,
+    ollama_url,
+    temperature,
+    llm_dir,
+    sample_id,
+    gene,
+    patient_terms,
+    omim_entries,
+    overwrite=False,
+):
     """
     Call LLM for one (sample, gene) OMIM evaluation. Atomic write of txt + json.
     Returns:
@@ -638,7 +696,7 @@ def omim_llm_one(model_name, ollama_url, temperature,
         return 1
 
     if not omim_entries:
-        return 2   # signal "skipped, no OMIM data for gene"
+        return 2  # signal "skipped, no OMIM data for gene"
 
     if patient_terms == "All":
         patient_terms = ""
@@ -681,8 +739,8 @@ def omim_llm_one(model_name, ollama_url, temperature,
             f"Last output: {last_output[:200]}..."
         )
 
-    conclusion = obj.get('Conclusion', 'Not Fit')
-    reasoning_line = obj.get('Reasoning', 'comply_error')
+    conclusion = obj.get("Conclusion", "Not Fit")
+    reasoning_line = obj.get("Reasoning", "comply_error")
     final_text = f"{reasoning_line}\nConclusion: {conclusion}\n"
 
     # Atomic write
@@ -691,8 +749,8 @@ def omim_llm_one(model_name, ollama_url, temperature,
     os.replace(tmp_txt, output_txt)
 
     tmp_json = output_json.parent / f".{output_json.name}.tmp"
-    obj.setdefault('Reasoning', 'comply_error')
-    obj.setdefault('Conclusion', 'Not Fit')
+    obj.setdefault("Reasoning", "comply_error")
+    obj.setdefault("Conclusion", "Not Fit")
     with tmp_json.open("w", encoding="utf-8") as f:
         json.dump(obj, f)
     os.replace(tmp_json, output_json)
@@ -732,10 +790,7 @@ def RunAgent_OMIM(samplesheet, work_dir, llm_config, overwrite=False):
         (omim_map_path, "OMIM_MAP.json"),
     ]:
         if not p.exists():
-            raise ValueError(
-                f"{name} not found at {p}. "
-                f"Run PhenotypeAgent.Preprocessing first."
-            )
+            raise ValueError(f"{name} not found at {p}. Run PhenotypeAgent.Preprocessing first.")
 
     print("Loading preprocessed phenotype data ...")
     merged_data = pd.read_feather(merged_path)
@@ -758,7 +813,8 @@ def RunAgent_OMIM(samplesheet, work_dir, llm_config, overwrite=False):
                 llm_config["ollama_url"],
                 llm_config["temperature"],
                 llm_dir,
-                row.identifier, row.geneSymbol,
+                row.identifier,
+                row.geneSymbol,
                 patient_hpo_term_dict.get(row.identifier, ""),
                 OMIM_Gene_MAP.get(row.geneSymbol, []),
                 overwrite,
@@ -787,20 +843,36 @@ def RunAgent_OMIM(samplesheet, work_dir, llm_config, overwrite=False):
     print("--Phenotype OMIM Agent DONE--\n")
     return samplesheet
 
-#↑-↑-↑-OMIM Agent-↑-↑-↑
-#↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-
+
+# ↑-↑-↑-OMIM Agent-↑-↑-↑
+# ↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-
 
 
-#↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-
-#↓-↓-↓-Literature Agent-↓-↓-↓
+# ↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-
+# ↓-↓-↓-Literature Agent-↓-↓-↓
 def build_pubmed_term(gene: str) -> str:
-    gene_q = f"\"{gene}\"[Title/Abstract]"
-    kw_q = "(" + " OR ".join(
-        [f"{kw}[Title/Abstract]" for kw in ["variant", "variants", "mutation",
-                                            "mutations", "diagnosis", "mendelian",
-                                            "cause", "causes"]]
-    ) + ")"
+    gene_q = f'"{gene}"[Title/Abstract]'
+    kw_q = (
+        "("
+        + " OR ".join(
+            [
+                f"{kw}[Title/Abstract]"
+                for kw in [
+                    "variant",
+                    "variants",
+                    "mutation",
+                    "mutations",
+                    "diagnosis",
+                    "mendelian",
+                    "cause",
+                    "causes",
+                ]
+            ]
+        )
+        + ")"
+    )
     return f"({gene_q}) AND {kw_q}"
+
 
 def esearch_pmids(term: str, retmax: int = 400, max_retries: int = 5):
     last_e = None
@@ -811,10 +883,11 @@ def esearch_pmids(term: str, retmax: int = 400, max_retries: int = 5):
             return res.get("IdList", [])
         except Exception as e:
             last_e = e
-            sleep_s = min(60, 2 ** attempt)
+            sleep_s = min(60, 2**attempt)
             time.sleep(sleep_s)
     print(f"[esearch] ERROR after max retries: {last_e} term={term}")
     return []
+
 
 def _make_gene_boundary_regex(gene: str) -> re.Pattern:
     """
@@ -824,13 +897,16 @@ def _make_gene_boundary_regex(gene: str) -> re.Pattern:
     g = re.escape(gene)
     return re.compile(rf"(?<![A-Za-z0-9_\-]){g}(?![A-Za-z0-9_\-])")
 
+
 def local_strict_filter(records: list[dict[str, str]], gene: str, max_keep: int = 50):
     """
     Filter unrelated gene names in Title/Abstract (ignore case)
     return max_keep items
     """
     gpat = _make_gene_boundary_regex(gene)
-    KW_REGEX = re.compile(r"\b(?:variant|variants|mutation|mutations|diagnosis|mendelian|cause|causes)\b", re.I)
+    KW_REGEX = re.compile(
+        r"\b(?:variant|variants|mutation|mutations|diagnosis|mendelian|cause|causes)\b", re.I
+    )
     out = []
     for r in records:
         pmid = str(r.get("PMID", "")).strip()
@@ -848,6 +924,7 @@ def local_strict_filter(records: list[dict[str, str]], gene: str, max_keep: int 
             break
     return out
 
+
 def efetch_medline(pmids: list[str], chunk_size: int = 200, max_retries: int = 4):
     records = []
 
@@ -863,18 +940,19 @@ def efetch_medline(pmids: list[str], chunk_size: int = 200, max_retries: int = 4
                     retmode="text",
                 ) as handle:
                     records.extend(Medline.parse(handle))
-                break 
+                break
             except Exception as e:
                 last_e = e
-                sleep_s = min(60, 2 ** attempt)
+                sleep_s = min(60, 2**attempt)
                 time.sleep(sleep_s)
         else:
             print(
                 f"[efetch] ERROR after retries: {last_e} "
                 f"pmids[{i}:{min(i + chunk_size, len(pmids))}] n={len(chunk)}"
-                )
+            )
 
     return records
+
 
 def prompt_for_classification(gene: str, items: list[dict[str, str]]) -> str:
     """
@@ -901,7 +979,10 @@ def prompt_for_classification(gene: str, items: list[dict[str, str]]) -> str:
     lines.append("\nNow produce ONLY the TSV with header line.")
     return header + "\n".join(lines)
 
-def fetch_pubmed_records(pmids: list[str],EUTILS_EFETCH, NCBI_EMAIL, NCBI_KEY) -> dict[str, dict[str, str]]:
+
+def fetch_pubmed_records(
+    pmids: list[str], EUTILS_EFETCH, NCBI_EMAIL, NCBI_KEY
+) -> dict[str, dict[str, str]]:
     NCBI_SLEEP_SEC = 0.34
     pmids = [p for p in pmids if p and p.isdigit()]
     if not pmids:
@@ -909,14 +990,17 @@ def fetch_pubmed_records(pmids: list[str],EUTILS_EFETCH, NCBI_EMAIL, NCBI_KEY) -
     out = {}
     PMID_BATCH_SIZE = 50
     for i in range(0, len(pmids), PMID_BATCH_SIZE):
-        batch = pmids[i:i+PMID_BATCH_SIZE]
-        recs = fetch_pubmed_batch(batch,EUTILS_EFETCH, NCBI_EMAIL, NCBI_KEY)
+        batch = pmids[i : i + PMID_BATCH_SIZE]
+        recs = fetch_pubmed_batch(batch, EUTILS_EFETCH, NCBI_EMAIL, NCBI_KEY)
         out.update(recs)
         if NCBI_SLEEP_SEC:
             time.sleep(NCBI_SLEEP_SEC)
     return out
 
-def fetch_pubmed_batch(pmids: list[str], EUTILS_EFETCH, NCBI_EMAIL, NCBI_KEY) -> dict[str, dict[str, str]]:
+
+def fetch_pubmed_batch(
+    pmids: list[str], EUTILS_EFETCH, NCBI_EMAIL, NCBI_KEY
+) -> dict[str, dict[str, str]]:
     params = {
         "db": "pubmed",
         "retmode": "xml",
@@ -948,7 +1032,10 @@ def fetch_pubmed_batch(pmids: list[str], EUTILS_EFETCH, NCBI_EMAIL, NCBI_KEY) ->
             out[pmid] = {"title": "", "abstract": abstract}
     return out
 
-def build_prompt_Literature_agent(gene: str, phenotype_text: str, lit_items: list[dict[str, str]]) -> str:
+
+def build_prompt_Literature_agent(
+    gene: str, phenotype_text: str, lit_items: list[dict[str, str]]
+) -> str:
     """
     Build prompt:
     - Patient phenotype (HPO labels 串)
@@ -958,11 +1045,13 @@ def build_prompt_Literature_agent(gene: str, phenotype_text: str, lit_items: lis
     phenostr = phenotype_text if phenotype_text else "(not provided)"
     gene_line = f"Gene: {gene}"
 
-    #literatures:
+    # literatures:
     if lit_items:
         lit_lines = []
         for it in lit_items:
-            lit_lines.append( f"""- PMID: {it['pmid']} Title: {it.get('title','')} Abstract: {it.get('abstract','')}""")
+            lit_lines.append(
+                f"""- PMID: {it["pmid"]} Title: {it.get("title", "")} Abstract: {it.get("abstract", "")}"""
+            )
         lit_block = "\n".join(lit_lines)
     else:
         lit_block = "(no qualifying papers found by category filter)"
@@ -982,7 +1071,7 @@ Based only on the patient phenotype and the gene-associated information describe
 
 Important constraints:
 - Use ONLY the information in the text above. Do not add phenotypes or mechanisms from outside knowledge.
-- Abstracts often describe only the most typical or partial phenotype for a gene. 
+- Abstracts often describe only the most typical or partial phenotype for a gene.
   → Absence of a feature in the abstracts should usually be treated as “unknown”, not as evidence against the gene.
 - Give more weight to:
   * Clear overlaps in organ system / disease axis (e.g. neuromuscular disease, epileptic encephalopathy, cardiomyopathy, renal disease).
@@ -1021,20 +1110,29 @@ If you cannot comply, output exactly:{{"Reasoning":"comply_error","Conclusion":"
     return prompt
 
 
-def literature_fetch_one(gene, gene_pubmed_dir, collected_lit_dir, related_lit_dir,
-                        model_name, ollama_url, temperature,
-                        literature_categories, eutils_efetch_url,
-                        ncbi_email, ncbi_key,
-                        overwrite=False):
+def literature_fetch_one(
+    gene,
+    gene_pubmed_dir,
+    collected_lit_dir,
+    related_lit_dir,
+    model_name,
+    ollama_url,
+    temperature,
+    literature_categories,
+    eutils_efetch_url,
+    ncbi_email,
+    ncbi_key,
+    overwrite=False,
+):
     """
     Phase 1 worker: for one gene, search PubMed, filter, LLM-classify literature,
     fetch abstracts of relevant papers.
-    
+
     Outputs:
         gene_pubmed_dir/<gene>.json     PMID list from esearch
         collected_lit_dir/<gene>.tsv     LLM-classified literature
         related_lit_dir/<gene>.json      Final abstracts (only if any relevant)
-    
+
     Returns:
         1 on success
         2 on no-pubmed-results (skipped)
@@ -1043,11 +1141,11 @@ def literature_fetch_one(gene, gene_pubmed_dir, collected_lit_dir, related_lit_d
     search_res_path = gene_pubmed_dir / f"{gene}.json"
     classified_path = collected_lit_dir / f"{gene}.tsv"
     abstract_path = related_lit_dir / f"{gene}.json"
-    
+
     # Cache hit: if final output exists, skip
     if abstract_path.exists() and not overwrite:
         return 1
-    
+
     # Step 1.1: PubMed esearch (cached per gene)
     if search_res_path.exists() and not overwrite:
         with search_res_path.open("r", encoding="utf-8") as f:
@@ -1059,13 +1157,13 @@ def literature_fetch_one(gene, gene_pubmed_dir, collected_lit_dir, related_lit_d
         with tmp.open("w", encoding="utf-8") as f:
             json.dump(pmids, f)
         os.replace(tmp, search_res_path)
-    
+
     if not pmids:
         return 2  # No PubMed results
-    
+
     # Step 1.2: LLM-classify literature (cached per gene)
     if classified_path.exists() and not overwrite:
-        obj = pd.read_csv(classified_path, dtype='str')
+        obj = pd.read_csv(classified_path, dtype="str")
     else:
         recs = efetch_medline(pmids=pmids)
         items = local_strict_filter(recs, gene, max_keep=50)
@@ -1076,7 +1174,7 @@ def literature_fetch_one(gene, gene_pubmed_dir, collected_lit_dir, related_lit_d
             "stream": False,
             "options": {"temperature": float(temperature)},
         }
-        
+
         obj = None
         last_output = None
         for attempt in range(3):
@@ -1090,27 +1188,27 @@ def literature_fetch_one(gene, gene_pubmed_dir, collected_lit_dir, related_lit_d
                 break
             except Exception:
                 continue
-        
+
         if obj is None:
             raise RuntimeError(
                 f"Failed to parse TSV after 3 tries for gene {gene}. "
                 f"Last output: {last_output[:200]}..."
             )
-        
+
         tmp = collected_lit_dir / f".{classified_path.name}.tmp"
         obj.to_csv(tmp, index=False)
         os.replace(tmp, classified_path)
-    
+
     # Step 1.3: Filter to rare-disease-relevant categories
     if len(obj) == 0:
         return 3  # No relevant literature
-    
+
     obj["Category"] = obj["Category"].str.lower().str.strip()
     obj = obj[obj["Category"].isin(literature_categories)]
-    filtered_pmids = list(set(obj['PMID']))
+    filtered_pmids = list(set(obj["PMID"]))
     if len(filtered_pmids) == 0:
         return 3
-    
+
     # Step 1.4: Fetch abstracts
     try:
         pmid2rec = fetch_pubmed_records(
@@ -1122,28 +1220,35 @@ def literature_fetch_one(gene, gene_pubmed_dir, collected_lit_dir, related_lit_d
     except Exception as e:
         print(f"\n[WARN] PubMed fetch failed for {gene}: {e}")
         pmid2rec = {}
-    
+
     for pmid, item in pmid2rec.items():
-        matching_titles = obj.loc[obj['PMID'] == pmid, 'Title']
+        matching_titles = obj.loc[obj["PMID"] == pmid, "Title"]
         if len(matching_titles) > 0:
-            pmid2rec[pmid]['title'] = matching_titles.iloc[0]
-    
+            pmid2rec[pmid]["title"] = matching_titles.iloc[0]
+
     tmp = related_lit_dir / f".{abstract_path.name}.tmp"
     with tmp.open("w", encoding="utf-8") as f:
         json.dump(pmid2rec, f)
     os.replace(tmp, abstract_path)
-    
+
     return 1
 
 
-def literature_llm_one(model_name, ollama_url, temperature,
-                       llm_dir, related_lit_dir,
-                       sample_id, gene, patient_terms,
-                       overwrite=False):
+def literature_llm_one(
+    model_name,
+    ollama_url,
+    temperature,
+    llm_dir,
+    related_lit_dir,
+    sample_id,
+    gene,
+    patient_terms,
+    overwrite=False,
+):
     """
     Phase 2 worker: for one (sample, gene), evaluate gene's literature
     against patient HPO terms via LLM.
-    
+
     Returns:
         1 on success
         2 on skip (no abstract for this gene)
@@ -1151,7 +1256,7 @@ def literature_llm_one(model_name, ollama_url, temperature,
     abstract_path = related_lit_dir / f"{gene}.json"
     if not abstract_path.exists():
         return 2
-    
+
     output_dir = llm_dir / sample_id
     output_dir.mkdir(parents=True, exist_ok=True)
     output_txt = output_dir / f"{gene}.txt"
@@ -1164,14 +1269,16 @@ def literature_llm_one(model_name, ollama_url, temperature,
 
     with abstract_path.open("r", encoding="utf-8") as f:
         gene_abstract = json.load(f)
-    
+
     lit_items = [
         {"pmid": pmid, "title": content.get("title", ""), "abstract": content.get("abstract", "")}
         for pmid, content in gene_abstract.items()
     ]
-    
+
     prompt_text = build_prompt_Literature_agent(
-        gene=gene, phenotype_text=patient_terms, lit_items=lit_items,
+        gene=gene,
+        phenotype_text=patient_terms,
+        lit_items=lit_items,
     )
 
     if not prompt_path.exists():
@@ -1189,7 +1296,7 @@ def literature_llm_one(model_name, ollama_url, temperature,
         "stream": False,
         "options": {"temperature": float(temperature)},
     }
-    
+
     obj = None
     last_output = None
     for attempt in range(3):
@@ -1202,38 +1309,38 @@ def literature_llm_one(model_name, ollama_url, temperature,
             break
         except json.JSONDecodeError:
             continue
-    
+
     if obj is None:
         raise RuntimeError(
             f"Failed to parse JSON after 3 tries for {sample_id}/{gene}. "
             f"Last output: {last_output[:200]}..."
         )
-    
-    conclusion = obj.get('Conclusion', 'Not Fit')
-    reasoning_line = obj.get('Reasoning', 'comply_error')
+
+    conclusion = obj.get("Conclusion", "Not Fit")
+    reasoning_line = obj.get("Reasoning", "comply_error")
     final_text = f"{reasoning_line}\nConclusion: {conclusion}\n"
-    
+
     # Atomic write
     tmp_txt = output_txt.parent / f".{output_txt.name}.tmp"
     tmp_txt.write_text(final_text, encoding="utf-8")
     os.replace(tmp_txt, output_txt)
-    
+
     tmp_json = output_json.parent / f".{output_json.name}.tmp"
-    obj.setdefault('Reasoning', 'comply_error')
-    obj.setdefault('Conclusion', 'Not Fit')
+    obj.setdefault("Reasoning", "comply_error")
+    obj.setdefault("Conclusion", "Not Fit")
     with tmp_json.open("w", encoding="utf-8") as f:
         json.dump(obj, f)
     os.replace(tmp_json, output_json)
-    
+
     return 1
 
 
-def RunAgent_Literature(samplesheet, work_dir, llm_config,
-                        ncbi_email=None, ncbi_api_key=None,
-                        overwrite=False):
+def RunAgent_Literature(
+    samplesheet, work_dir, llm_config, ncbi_email=None, ncbi_api_key=None, overwrite=False
+):
     """
     Run Phenotype Literature Agent.
-    
+
     Two-phase pipeline:
       Phase 1 (per-gene, gene-level):
         For each candidate gene with no HPO_MAP entry:
@@ -1243,15 +1350,15 @@ def RunAgent_Literature(samplesheet, work_dir, llm_config,
       Phase 2 (per-(sample, gene)):
         For each (sample, gene) with abstracts:
           - LLM evaluates fit between patient HPO terms and gene's literature
-    
+
     Outputs in work_dir/Agents/Phenotype/:
         GenePubmed/<gene>.json         PubMed PMIDs per gene
         GeneLiterature/<gene>.tsv      LLM-classified literature per gene
         GeneAbstract/<gene>.json       Filtered relevant abstracts per gene
         AgentEvaluation/Literature_Agent/<sample>/<gene>.{txt,json}
-    
+
     Requires PhenotypeAgent.Preprocessing to have been run first.
-    
+
     Args:
         samplesheet: Pipeline samplesheet.
         work_dir: Pipeline work directory.
@@ -1262,47 +1369,47 @@ def RunAgent_Literature(samplesheet, work_dir, llm_config,
     """
     work_dir = Path(work_dir)
     root_path = work_dir / "Agents" / "Phenotype"
-    
+
     # Load preprocessing outputs
     merged_path = root_path / "PatientCandGene" / "MergedFile.feather"
     gene_map_path = root_path / "HPO" / "HPO_MAP.json"
     patient_hpo_dict_path = root_path / "HPO" / "Patient_HPO_Dict.json"
-    
+
     for p, name in [
         (merged_path, "MergedFile.feather"),
         (gene_map_path, "HPO_MAP.json"),
         (patient_hpo_dict_path, "Patient_HPO_Dict.json"),
     ]:
         if not p.exists():
-            raise ValueError(
-                f"{name} not found at {p}. "
-                f"Run PhenotypeAgent.Preprocessing first."
-            )
-    
+            raise ValueError(f"{name} not found at {p}. Run PhenotypeAgent.Preprocessing first.")
+
     print("Loading preprocessed phenotype data ...")
     merged_data = pd.read_feather(merged_path)
     with gene_map_path.open("r", encoding="utf-8") as f:
         gene_map = json.load(f)
     with patient_hpo_dict_path.open("r", encoding="utf-8") as f:
         patient_hpo = json.load(f)
-    
+
     # Genes without HPO_MAP entries — these need literature search
-    all_genes = set(merged_data['geneSymbol'])
+    all_genes = set(merged_data["geneSymbol"])
     genelist = sorted(all_genes - set(gene_map.keys()))
     print(f"{len(genelist)} candidate genes need literature search.")
-    
+
     # Setup Entrez
     if ncbi_email:
         Entrez.email = ncbi_email
     if ncbi_api_key:
         Entrez.api_key = ncbi_api_key
-    
+
     EUTILS_EFETCH = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
     LITERATURE_CATEGORIES = {
-        "functional study", "review", "case report",
-        "patient cohort", "phenotype association",
+        "functional study",
+        "review",
+        "case report",
+        "patient cohort",
+        "phenotype association",
     }
-    
+
     # Output dirs
     gene_pubmed_dir = root_path / "GenePubmed"
     collected_lit_dir = root_path / "GeneLiterature"
@@ -1310,25 +1417,32 @@ def RunAgent_Literature(samplesheet, work_dir, llm_config,
     llm_dir = root_path / "AgentEvaluation" / "Literature_Agent"
     for d in [gene_pubmed_dir, collected_lit_dir, related_lit_dir, llm_dir]:
         d.mkdir(parents=True, exist_ok=True)
-    
+
     PHASE1_WORKERS = min(llm_config.get("num_parallel", 1), 2)
     PHASE2_WORKERS = llm_config.get("num_parallel", 1)
-    
+
     # ===== Phase 1: Collect literature per gene =====
     print(f"Phase 1: Collecting literature ({PHASE1_WORKERS} workers) ...")
     with ThreadPoolExecutor(max_workers=PHASE1_WORKERS) as ex:
         futures_map = {
             ex.submit(
                 literature_fetch_one,
-                gene, gene_pubmed_dir, collected_lit_dir, related_lit_dir,
-                llm_config["model_name"], llm_config["ollama_url"], llm_config["temperature"],
-                LITERATURE_CATEGORIES, EUTILS_EFETCH,
-                ncbi_email, ncbi_api_key,
+                gene,
+                gene_pubmed_dir,
+                collected_lit_dir,
+                related_lit_dir,
+                llm_config["model_name"],
+                llm_config["ollama_url"],
+                llm_config["temperature"],
+                LITERATURE_CATEGORIES,
+                EUTILS_EFETCH,
+                ncbi_email,
+                ncbi_api_key,
                 overwrite,
             ): gene
             for gene in genelist
         }
-        
+
         ok = no_pubmed = no_relevant = fail = 0
         with tqdm(total=len(futures_map), desc="Collecting Literature") as pbar:
             for fut in as_completed(futures_map):
@@ -1346,27 +1460,35 @@ def RunAgent_Literature(samplesheet, work_dir, llm_config,
                     print(f"\n[ERROR] Literature fetch for {gene}: {type(e).__name__}: {e}")
                 pbar.update(1)
                 pbar.set_postfix(ok=ok, no_pubmed=no_pubmed, no_rel=no_relevant, fail=fail)
-    
-    print(f"  Phase 1 done: {ok} genes with abstracts, "
-          f"{no_pubmed} no PubMed hits, {no_relevant} no relevant categories, {fail} failed.")
-    
+
+    print(
+        f"  Phase 1 done: {ok} genes with abstracts, "
+        f"{no_pubmed} no PubMed hits, {no_relevant} no relevant categories, {fail} failed."
+    )
+
     # ===== Phase 2: Per-(sample, gene) LLM evaluation =====
-    eval_data = merged_data[merged_data['geneSymbol'].isin(set(genelist))].reset_index(drop=True)
-    print(f"Phase 2: Evaluating {len(eval_data)} (sample, gene) pairs ({PHASE2_WORKERS} workers) ...")
-    
+    eval_data = merged_data[merged_data["geneSymbol"].isin(set(genelist))].reset_index(drop=True)
+    print(
+        f"Phase 2: Evaluating {len(eval_data)} (sample, gene) pairs ({PHASE2_WORKERS} workers) ..."
+    )
+
     with ThreadPoolExecutor(max_workers=PHASE2_WORKERS) as ex:
         futures = [
             ex.submit(
                 literature_llm_one,
-                llm_config["model_name"], llm_config["ollama_url"], llm_config["temperature"],
-                llm_dir, related_lit_dir,
-                row.identifier, row.geneSymbol,
+                llm_config["model_name"],
+                llm_config["ollama_url"],
+                llm_config["temperature"],
+                llm_dir,
+                related_lit_dir,
+                row.identifier,
+                row.geneSymbol,
                 patient_hpo.get(row.identifier, ""),
                 overwrite,
             )
             for row in eval_data.itertuples(index=False)
         ]
-        
+
         ok = skipped = fail = 0
         with tqdm(total=len(futures), desc="Literature Agent") as pbar:
             for fut in as_completed(futures):
@@ -1381,13 +1503,13 @@ def RunAgent_Literature(samplesheet, work_dir, llm_config,
                     print(f"\n[ERROR] Literature LLM: {type(e).__name__}: {e}")
                 pbar.update(1)
                 pbar.set_postfix(Evaluated=ok, Skipped=skipped, Failed=fail)
-    
+
     if skipped > 0:
         print(f"{skipped} (sample, gene) pairs skipped — no relevant literature.")
-    
+
     print("--Phenotype Literature Agent DONE--\n")
     return samplesheet
 
-#↑-↑-↑-Literature Agent-↑-↑-↑
-#↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-
 
+# ↑-↑-↑-Literature Agent-↑-↑-↑
+# ↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-↑-

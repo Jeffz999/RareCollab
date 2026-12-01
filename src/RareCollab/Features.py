@@ -1,4 +1,3 @@
-
 """
 RareCollab feature generation pipeline.
 
@@ -9,36 +8,36 @@ matrices ready for the diagnostic engine.
 Public functions:
     ProcessVCF(samplesheet, work_dir, references, fasta_references, ...)
         VCF preprocessing pipeline (BGZIP -> gVCF conversion -> filter -> ...).
-    
+
     GenerateFeatures(samplesheet, work_dir, references, fasta_references,
                      singularity_images, ref_ver, config=None, ...)
         Feature generation pipeline (VEP -> HPO sim -> tier -> merge -> VTG).
 """
 
-import os
-import re
-import sys
-import json
 import gzip
+import json
+import os
 import shutil
-import time
-import threading
 import subprocess
-from pathlib import Path
+import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 
-import pandas as pd
 import numpy as np
+import pandas as pd
 from tqdm import tqdm
+
+from ._lib import _rna_worker as _rna
 
 # Relative imports from internal _lib subpackage
 from ._lib._cpu import get_available_cpus as _get_available_cpus
-from ._lib import _rna_worker as _rna
 from ._lib._hpo_sim_worker import run_hpo_sim_parallel
-from ._lib._phrank_worker import run_phrank_parallel
-from ._lib._tier_worker import run_annotate_tier_parallel
 from ._lib._join_phrank_worker import run_join_phrank_parallel
 from ._lib._merge_worker import run_merge_parallel
+from ._lib._phrank_worker import run_phrank_parallel
+from ._lib._tier_worker import run_annotate_tier_parallel
 
 
 def ENSURE_BGZIP_VCF(vcf_path, sample_id, work_dir, overwrite=False):
@@ -60,30 +59,34 @@ def ENSURE_BGZIP_VCF(vcf_path, sample_id, work_dir, overwrite=False):
                 p.unlink()
     else:
         if output_vcf.exists() and output_tbi.exists():
-            #print(f"[SKIP] {sample_id}: standardized VCF and TBI already exist.")
+            # print(f"[SKIP] {sample_id}: standardized VCF and TBI already exist.")
             return output_vcf, output_tbi
-    
-    file_type_result = subprocess.run(["file", "-bL", str(vcf_path)], check=True, text=True, capture_output=True)
+
+    file_type_result = subprocess.run(
+        ["file", "-bL", str(vcf_path)], check=True, text=True, capture_output=True
+    )
     file_type = file_type_result.stdout.strip()
 
     # ---- Case 1: original VCF is already BGZF ----
     if "BGZF" in file_type:
-        #print(f"[INFO] {sample_id}: VCF is already BGZF. Creating symlink.")
+        # print(f"[INFO] {sample_id}: VCF is already BGZF. Creating symlink.")
         os.symlink(vcf_path.resolve(), output_vcf)
         original_tbi = Path(str(vcf_path) + ".tbi")
         if original_tbi.exists():
-            #print(f"[INFO] {sample_id}: original TBI exists. Creating TBI symlink.")
+            # print(f"[INFO] {sample_id}: original TBI exists. Creating TBI symlink.")
             os.symlink(original_tbi.resolve(), output_tbi)
             action = "symlink_bgzf_vcf_and_tbi"
         else:
-            #print(f"[INFO] {sample_id}: original TBI does not exist. Creating new TBI.")
-            subprocess.run(["tabix", "-f", "-p", "vcf", str(output_vcf)],check=True)
+            # print(f"[INFO] {sample_id}: original TBI does not exist. Creating new TBI.")
+            subprocess.run(["tabix", "-f", "-p", "vcf", str(output_vcf)], check=True)
             action = "symlink_bgzf_vcf_and_create_tbi"
     # ---- Case 2: original VCF is regular gzip but not BGZF ----
     elif "gzip compressed data" in file_type:
-        #print(f"[INFO] {sample_id}: VCF is regular gzip. Recompressing to BGZF.")
+        # print(f"[INFO] {sample_id}: VCF is regular gzip. Recompressing to BGZF.")
         with open(output_vcf, "wb") as out:
-            gunzip_process = subprocess.Popen(["gunzip", "-c", str(vcf_path)], stdout=subprocess.PIPE)
+            gunzip_process = subprocess.Popen(
+                ["gunzip", "-c", str(vcf_path)], stdout=subprocess.PIPE
+            )
 
             subprocess.run(["bgzip"], stdin=gunzip_process.stdout, stdout=out, check=True)
             if gunzip_process.stdout is not None:
@@ -94,8 +97,12 @@ def ENSURE_BGZIP_VCF(vcf_path, sample_id, work_dir, overwrite=False):
         subprocess.run(["tabix", "-f", "-p", "vcf", str(output_vcf)], check=True)
         action = "recompress_gzip_to_bgzip_and_create_tbi"
     # ---- Case 3: original VCF is plain text ----
-    elif ("ASCII text" in file_type or "Unicode text" in file_type or "Variant Call Format" in file_type):
-        #print(f"[INFO] {sample_id}: VCF is plain text. Compressing to BGZF.")
+    elif (
+        "ASCII text" in file_type
+        or "Unicode text" in file_type
+        or "Variant Call Format" in file_type
+    ):
+        # print(f"[INFO] {sample_id}: VCF is plain text. Compressing to BGZF.")
         with open(output_vcf, "wb") as out:
             subprocess.run(["bgzip", "-c", str(vcf_path)], stdout=out, check=True)
 
@@ -105,29 +112,33 @@ def ENSURE_BGZIP_VCF(vcf_path, sample_id, work_dir, overwrite=False):
     else:
         raise ValueError(
             f"Unrecognized VCF format for sample {sample_id}: {vcf_path}\n"
-            f"Detected file type: {file_type}")
+            f"Detected file type: {file_type}"
+        )
 
     # ---- Final checks ----
     if not output_vcf.exists():
         raise RuntimeError(f"Output VCF was not created for sample {sample_id}: {output_vcf}")
     if not output_tbi.exists():
         raise RuntimeError(f"Output TBI was not created for sample {sample_id}: {output_tbi}")
-    
+
     # ---- Metadata for debugging ----
-    metadata = {"sample_id": sample_id,
-                "original_vcf_path": str(vcf_path.resolve()),
-                "bgzip_vcf_path": str(output_vcf.resolve()),
-                "bgzip_tbi_path": str(output_tbi.resolve()),
-                "file_type": file_type,
-                "action": action}
+    metadata = {
+        "sample_id": sample_id,
+        "original_vcf_path": str(vcf_path.resolve()),
+        "bgzip_vcf_path": str(output_vcf.resolve()),
+        "bgzip_tbi_path": str(output_tbi.resolve()),
+        "file_type": file_type,
+        "action": action,
+    }
 
     metadata_path = sample_dir / "ENSURE_BGZIP_VCF.metadata.json"
     with open(metadata_path, "w") as f:
         json.dump(metadata, f, indent=4)
 
-    #print(f"[DONE] {sample_id}: {action}")
+    # print(f"[DONE] {sample_id}: {action}")
 
     return output_vcf, output_tbi
+
 
 def CONVERT_GVCF(vcf_path, sample_id, work_dir, fasta_path, chrmap_file, overwrite=False):
     vcf_path = Path(vcf_path)
@@ -137,18 +148,20 @@ def CONVERT_GVCF(vcf_path, sample_id, work_dir, fasta_path, chrmap_file, overwri
 
     input_tbi = Path(str(vcf_path) + ".tbi")
     if not input_tbi.exists():
-        raise FileNotFoundError(f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}")
+        raise FileNotFoundError(
+            f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}"
+        )
     if not fasta_path.exists():
         raise FileNotFoundError(f"Reference FASTA not found: {fasta_path}")
     if not chrmap_file.exists():
         raise FileNotFoundError(f"chrmap_file not found: {chrmap_file}")
-    
+
     # Keep all VCF preprocessing outputs in the same sample folder
     sample_dir = work_dir / "process_vcf" / sample_id
     sample_dir.mkdir(parents=True, exist_ok=True)
     output_vcf = sample_dir / f"{sample_id}.nog.vcf.gz"
     output_tbi = sample_dir / f"{sample_id}.nog.vcf.gz.tbi"
-    
+
     if overwrite:
         for p in sample_dir.glob("step*.vcf.gz*"):
             if p.exists() or p.is_symlink():
@@ -159,7 +172,7 @@ def CONVERT_GVCF(vcf_path, sample_id, work_dir, fasta_path, chrmap_file, overwri
     else:
         if output_vcf.exists() and output_tbi.exists():
             return output_vcf, output_tbi
-    
+
     # Check whether this is gVCF
     is_gvcf = False
     with gzip.open(vcf_path, "rt", errors="replace") as f:
@@ -172,22 +185,66 @@ def CONVERT_GVCF(vcf_path, sample_id, work_dir, fasta_path, chrmap_file, overwri
     if not is_gvcf:
         os.symlink(vcf_path.resolve(), output_vcf)
         os.symlink(input_tbi.resolve(), output_tbi)
-        action = "not_gvcf_symlink_vcf_and_tbi"   
+        action = "not_gvcf_symlink_vcf_and_tbi"
     else:
         step1 = sample_dir / "step1.vcf.gz"
         step1_1 = sample_dir / "step1_1.vcf.gz"
         step2 = sample_dir / "step2.vcf.gz"
         step3 = sample_dir / "step3.vcf.gz"
         step4 = sample_dir / "step4.vcf.gz"
-        
-        subprocess.run(["bcftools", "annotate", "--rename-chrs", str(chrmap_file), "-x", "ID", str(vcf_path), "-Oz", "-o", str(step1)], check=True)
+
+        subprocess.run(
+            [
+                "bcftools",
+                "annotate",
+                "--rename-chrs",
+                str(chrmap_file),
+                "-x",
+                "ID",
+                str(vcf_path),
+                "-Oz",
+                "-o",
+                str(step1),
+            ],
+            check=True,
+        )
         subprocess.run(["tabix", "-f", "-p", "vcf", str(step1)], check=True)
         standard_chrs = ",".join([str(i) for i in range(1, 23)] + ["X", "Y"])
-        subprocess.run(["bcftools", "view", "-r", standard_chrs, str(step1), "-Oz", "-o", str(step1_1)], check=True)
+        subprocess.run(
+            ["bcftools", "view", "-r", standard_chrs, str(step1), "-Oz", "-o", str(step1_1)],
+            check=True,
+        )
         subprocess.run(["bcftools", "sort", str(step1_1), "-Oz", "-o", str(step2)], check=True)
         subprocess.run(["tabix", "-f", "-p", "vcf", str(step2)], check=True)
-        subprocess.run(["gatk", "GenotypeGVCFs", "-R", str(fasta_path), "-V", str(step2), "-O", str(step3), "--allow-old-rms-mapping-quality-annotation-data"], check=True)
-        subprocess.run(["gatk", "VariantFiltration", "-V", str(step3), "-O", str(step4), "--filter-expression", "QUAL < 30.0", "--filter-name", "LowQual"], check=True)
+        subprocess.run(
+            [
+                "gatk",
+                "GenotypeGVCFs",
+                "-R",
+                str(fasta_path),
+                "-V",
+                str(step2),
+                "-O",
+                str(step3),
+                "--allow-old-rms-mapping-quality-annotation-data",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "gatk",
+                "VariantFiltration",
+                "-V",
+                str(step3),
+                "-O",
+                str(step4),
+                "--filter-expression",
+                "QUAL < 30.0",
+                "--filter-name",
+                "LowQual",
+            ],
+            check=True,
+        )
         shutil.move(str(step4), str(output_vcf))
         subprocess.run(["tabix", "-f", "-p", "vcf", str(output_vcf)], check=True)
 
@@ -196,11 +253,15 @@ def CONVERT_GVCF(vcf_path, sample_id, work_dir, fasta_path, chrmap_file, overwri
                 p.unlink()
         action = "convert_gvcf_to_regular_vcf"
 
-    #Final Check:
+    # Final Check:
     if not output_vcf.exists():
-        raise RuntimeError(f"CONVERT_GVCF output VCF was not created for sample {sample_id}: {output_vcf}")
+        raise RuntimeError(
+            f"CONVERT_GVCF output VCF was not created for sample {sample_id}: {output_vcf}"
+        )
     if not output_tbi.exists():
-        raise RuntimeError(f"CONVERT_GVCF output TBI was not created for sample {sample_id}: {output_tbi}")
+        raise RuntimeError(
+            f"CONVERT_GVCF output TBI was not created for sample {sample_id}: {output_tbi}"
+        )
 
     metadata = {
         "sample_id": sample_id,
@@ -220,6 +281,7 @@ def CONVERT_GVCF(vcf_path, sample_id, work_dir, fasta_path, chrmap_file, overwri
 
     return output_vcf, output_tbi
 
+
 def NORMALIZE_CHR_AND_ID(vcf_path, sample_id, work_dir, chrmap_file, overwrite=False):
     vcf_path = Path(vcf_path)
     work_dir = Path(work_dir)
@@ -230,7 +292,9 @@ def NORMALIZE_CHR_AND_ID(vcf_path, sample_id, work_dir, chrmap_file, overwrite=F
 
     input_tbi = Path(str(vcf_path) + ".tbi")
     if not input_tbi.exists():
-        raise FileNotFoundError(f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}")
+        raise FileNotFoundError(
+            f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}"
+        )
 
     if not chrmap_file.exists():
         raise FileNotFoundError(f"chrmap_file not found: {chrmap_file}")
@@ -250,8 +314,34 @@ def NORMALIZE_CHR_AND_ID(vcf_path, sample_id, work_dir, chrmap_file, overwrite=F
         if output_vcf.exists() and output_tbi.exists():
             return output_vcf, output_tbi
 
-    subprocess.run(["bcftools", "annotate", "--rename-chrs", str(chrmap_file), "-x", "ID", str(vcf_path), "-Oz", "-o", str(tmp_vcf)], check=True)
-    subprocess.run(["bcftools", "annotate", "--set-id", r"+%CHROM\_%POS\_%REF\_%FIRST_ALT", str(tmp_vcf), "-Oz", "-o", str(output_vcf)], check=True)
+    subprocess.run(
+        [
+            "bcftools",
+            "annotate",
+            "--rename-chrs",
+            str(chrmap_file),
+            "-x",
+            "ID",
+            str(vcf_path),
+            "-Oz",
+            "-o",
+            str(tmp_vcf),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "bcftools",
+            "annotate",
+            "--set-id",
+            r"+%CHROM\_%POS\_%REF\_%FIRST_ALT",
+            str(tmp_vcf),
+            "-Oz",
+            "-o",
+            str(output_vcf),
+        ],
+        check=True,
+    )
     subprocess.run(["tabix", "-f", "-p", "vcf", str(output_vcf)], check=True)
 
     for p in [tmp_vcf, Path(str(tmp_vcf) + ".tbi")]:
@@ -259,10 +349,14 @@ def NORMALIZE_CHR_AND_ID(vcf_path, sample_id, work_dir, chrmap_file, overwrite=F
             p.unlink()
 
     if not output_vcf.exists():
-        raise RuntimeError(f"NORMALIZE_CHR_AND_ID output VCF was not created for sample {sample_id}: {output_vcf}")
+        raise RuntimeError(
+            f"NORMALIZE_CHR_AND_ID output VCF was not created for sample {sample_id}: {output_vcf}"
+        )
 
     if not output_tbi.exists():
-        raise RuntimeError(f"NORMALIZE_CHR_AND_ID output TBI was not created for sample {sample_id}: {output_tbi}")
+        raise RuntimeError(
+            f"NORMALIZE_CHR_AND_ID output TBI was not created for sample {sample_id}: {output_tbi}"
+        )
 
     metadata = {
         "sample_id": sample_id,
@@ -280,6 +374,7 @@ def NORMALIZE_CHR_AND_ID(vcf_path, sample_id, work_dir, chrmap_file, overwrite=F
 
     return output_vcf, output_tbi
 
+
 def FILTER_UNPASSED(vcf_path, sample_id, work_dir, overwrite=False):
     vcf_path = Path(vcf_path)
     work_dir = Path(work_dir)
@@ -289,7 +384,9 @@ def FILTER_UNPASSED(vcf_path, sample_id, work_dir, overwrite=False):
 
     input_tbi = Path(str(vcf_path) + ".tbi")
     if not input_tbi.exists():
-        raise FileNotFoundError(f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}")
+        raise FileNotFoundError(
+            f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}"
+        )
 
     sample_dir = work_dir / "process_vcf" / sample_id
     sample_dir.mkdir(parents=True, exist_ok=True)
@@ -305,7 +402,19 @@ def FILTER_UNPASSED(vcf_path, sample_id, work_dir, overwrite=False):
         if output_vcf.exists() and output_tbi.exists():
             return output_vcf, output_tbi
 
-    subprocess.run(["bcftools", "filter", str(vcf_path), "-i", 'FILTER == "PASS"', "-Oz", "-o", str(output_vcf)], check=True)
+    subprocess.run(
+        [
+            "bcftools",
+            "filter",
+            str(vcf_path),
+            "-i",
+            'FILTER == "PASS"',
+            "-Oz",
+            "-o",
+            str(output_vcf),
+        ],
+        check=True,
+    )
 
     count_result = subprocess.run(
         f"bcftools view -H {output_vcf} | wc -l",
@@ -317,7 +426,9 @@ def FILTER_UNPASSED(vcf_path, sample_id, work_dir, overwrite=False):
     variant_count = int(count_result.stdout.strip())
 
     if variant_count == 0:
-        print(f"[INFO] {sample_id}: no variants passed FILTER == PASS. Proceeding with unfiltered VCF.")
+        print(
+            f"[INFO] {sample_id}: no variants passed FILTER == PASS. Proceeding with unfiltered VCF."
+        )
         if output_vcf.exists() or output_vcf.is_symlink():
             output_vcf.unlink()
         os.symlink(vcf_path.resolve(), output_vcf)
@@ -325,9 +436,13 @@ def FILTER_UNPASSED(vcf_path, sample_id, work_dir, overwrite=False):
     subprocess.run(["tabix", "-f", "-p", "vcf", str(output_vcf)], check=True)
 
     if not output_vcf.exists():
-        raise RuntimeError(f"FILTER_UNPASSED output VCF was not created for sample {sample_id}: {output_vcf}")
+        raise RuntimeError(
+            f"FILTER_UNPASSED output VCF was not created for sample {sample_id}: {output_vcf}"
+        )
     if not output_tbi.exists():
-        raise RuntimeError(f"FILTER_UNPASSED output TBI was not created for sample {sample_id}: {output_tbi}")
+        raise RuntimeError(
+            f"FILTER_UNPASSED output TBI was not created for sample {sample_id}: {output_tbi}"
+        )
 
     metadata = {
         "sample_id": sample_id,
@@ -336,7 +451,9 @@ def FILTER_UNPASSED(vcf_path, sample_id, work_dir, overwrite=False):
         "output_vcf_path": str(output_vcf.resolve()),
         "output_tbi_path": str(output_tbi.resolve()),
         "variant_count_after_filter_pass": variant_count,
-        "action": "filter_pass_variants" if variant_count > 0 else "no_pass_variants_symlink_unfiltered_vcf",
+        "action": "filter_pass_variants"
+        if variant_count > 0
+        else "no_pass_variants_symlink_unfiltered_vcf",
     }
 
     metadata_path = sample_dir / "FILTER_UNPASSED.metadata.json"
@@ -344,6 +461,7 @@ def FILTER_UNPASSED(vcf_path, sample_id, work_dir, overwrite=False):
         json.dump(metadata, f, indent=4)
 
     return output_vcf, output_tbi
+
 
 def FILTER_NONREF_VARIANTS(vcf_path, sample_id, work_dir, overwrite=False):
     vcf_path = Path(vcf_path)
@@ -354,7 +472,9 @@ def FILTER_NONREF_VARIANTS(vcf_path, sample_id, work_dir, overwrite=False):
 
     input_tbi = Path(str(vcf_path) + ".tbi")
     if not input_tbi.exists():
-        raise FileNotFoundError(f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}")
+        raise FileNotFoundError(
+            f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}"
+        )
 
     sample_dir = work_dir / "process_vcf" / sample_id
     sample_dir.mkdir(parents=True, exist_ok=True)
@@ -370,19 +490,41 @@ def FILTER_NONREF_VARIANTS(vcf_path, sample_id, work_dir, overwrite=False):
         if output_vcf.exists() and output_tbi.exists():
             return output_vcf, output_tbi
 
-    subprocess.run(["bcftools", "view", "-i", 'COUNT(FMT/GT!="0/0")>0', str(vcf_path), "-Oz", "-o", str(output_vcf)], check=True)
+    subprocess.run(
+        [
+            "bcftools",
+            "view",
+            "-i",
+            'COUNT(FMT/GT!="0/0")>0',
+            str(vcf_path),
+            "-Oz",
+            "-o",
+            str(output_vcf),
+        ],
+        check=True,
+    )
 
-    count_result = subprocess.run(f"bcftools view -H {output_vcf} | wc -l", shell=True, check=True, text=True, capture_output=True)
+    count_result = subprocess.run(
+        f"bcftools view -H {output_vcf} | wc -l",
+        shell=True,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
     variant_count = int(count_result.stdout.strip())
 
-    #print(f"[INFO] {sample_id}: Removed homozygous reference records. Variants remaining: {variant_count}")
+    # print(f"[INFO] {sample_id}: Removed homozygous reference records. Variants remaining: {variant_count}")
 
     subprocess.run(["tabix", "-f", "-p", "vcf", str(output_vcf)], check=True)
 
     if not output_vcf.exists():
-        raise RuntimeError(f"FILTER_NONREF_VARIANTS output VCF was not created for sample {sample_id}: {output_vcf}")
+        raise RuntimeError(
+            f"FILTER_NONREF_VARIANTS output VCF was not created for sample {sample_id}: {output_vcf}"
+        )
     if not output_tbi.exists():
-        raise RuntimeError(f"FILTER_NONREF_VARIANTS output TBI was not created for sample {sample_id}: {output_tbi}")
+        raise RuntimeError(
+            f"FILTER_NONREF_VARIANTS output TBI was not created for sample {sample_id}: {output_tbi}"
+        )
 
     metadata = {
         "sample_id": sample_id,
@@ -400,6 +542,7 @@ def FILTER_NONREF_VARIANTS(vcf_path, sample_id, work_dir, overwrite=False):
 
     return output_vcf, output_tbi
 
+
 def FILTER_MITO_AND_UNKNOWN_CHR(vcf_path, sample_id, work_dir, overwrite=False):
     vcf_path = Path(vcf_path)
     work_dir = Path(work_dir)
@@ -409,7 +552,9 @@ def FILTER_MITO_AND_UNKNOWN_CHR(vcf_path, sample_id, work_dir, overwrite=False):
 
     input_tbi = Path(str(vcf_path) + ".tbi")
     if not input_tbi.exists():
-        raise FileNotFoundError(f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}")
+        raise FileNotFoundError(
+            f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}"
+        )
 
     sample_dir = work_dir / "process_vcf" / sample_id
     sample_dir.mkdir(parents=True, exist_ok=True)
@@ -432,16 +577,28 @@ def FILTER_MITO_AND_UNKNOWN_CHR(vcf_path, sample_id, work_dir, overwrite=False):
 
     standard_chrs = ",".join([str(i) for i in range(1, 23)] + ["X", "Y"])
 
-    subprocess.run(["bcftools", "view", "-r", standard_chrs, str(vcf_path), "-o", str(tmp_vcf)], check=True)
+    subprocess.run(
+        ["bcftools", "view", "-r", standard_chrs, str(vcf_path), "-o", str(tmp_vcf)], check=True
+    )
     subprocess.run(["bgzip", str(tmp_vcf)], check=True)
     subprocess.run(["tabix", "-f", "-p", "vcf", str(output_vcf)], check=True)
 
     if not output_vcf.exists():
-        raise RuntimeError(f"FILTER_MITO_AND_UNKNOWN_CHR output VCF was not created for sample {sample_id}: {output_vcf}")
+        raise RuntimeError(
+            f"FILTER_MITO_AND_UNKNOWN_CHR output VCF was not created for sample {sample_id}: {output_vcf}"
+        )
     if not output_tbi.exists():
-        raise RuntimeError(f"FILTER_MITO_AND_UNKNOWN_CHR output TBI was not created for sample {sample_id}: {output_tbi}")
+        raise RuntimeError(
+            f"FILTER_MITO_AND_UNKNOWN_CHR output TBI was not created for sample {sample_id}: {output_tbi}"
+        )
 
-    count_result = subprocess.run(f"bcftools view -H {output_vcf} | wc -l", shell=True, check=True, text=True, capture_output=True)
+    count_result = subprocess.run(
+        f"bcftools view -H {output_vcf} | wc -l",
+        shell=True,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
     variant_count = int(count_result.stdout.strip())
 
     metadata = {
@@ -460,6 +617,7 @@ def FILTER_MITO_AND_UNKNOWN_CHR(vcf_path, sample_id, work_dir, overwrite=False):
 
     return output_vcf, output_tbi
 
+
 def FILTER_BLACKLIST_VARIANTS(vcf_path, sample_id, work_dir, gnomad_refs, overwrite=False):
     vcf_path = Path(vcf_path)
     work_dir = Path(work_dir)
@@ -469,7 +627,9 @@ def FILTER_BLACKLIST_VARIANTS(vcf_path, sample_id, work_dir, gnomad_refs, overwr
 
     input_tbi = Path(str(vcf_path) + ".tbi")
     if not input_tbi.exists():
-        raise FileNotFoundError(f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}")
+        raise FileNotFoundError(
+            f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}"
+        )
 
     if not gnomad_refs.genome_vcf.exists():
         raise FileNotFoundError(f"gnomAD genome blacklist VCF not found: {gnomad_refs.genome_vcf}")
@@ -503,17 +663,56 @@ def FILTER_BLACKLIST_VARIANTS(vcf_path, sample_id, work_dir, gnomad_refs, overwr
             return output_vcf, output_tbi
 
     isec_tmp1.mkdir(mode=0o777, parents=True, exist_ok=True)
-    subprocess.run(["bcftools", "isec", "-p", str(isec_tmp1), "-w", "1", "-Oz", str(vcf_path), str(gnomad_refs.genome_vcf)], check=True)
+    subprocess.run(
+        [
+            "bcftools",
+            "isec",
+            "-p",
+            str(isec_tmp1),
+            "-w",
+            "1",
+            "-Oz",
+            str(vcf_path),
+            str(gnomad_refs.genome_vcf),
+        ],
+        check=True,
+    )
 
     isec_tmp2.mkdir(mode=0o777, parents=True, exist_ok=True)
-    subprocess.run(["bcftools", "isec", "-p", str(isec_tmp2), "-w", "1", "-Oz", str(vcf_path), str(gnomad_refs.exome_vcf)], check=True)
+    subprocess.run(
+        [
+            "bcftools",
+            "isec",
+            "-p",
+            str(isec_tmp2),
+            "-w",
+            "1",
+            "-Oz",
+            str(vcf_path),
+            str(gnomad_refs.exome_vcf),
+        ],
+        check=True,
+    )
 
     isec_tmp3.mkdir(mode=0o777, parents=True, exist_ok=True)
-    subprocess.run(["bcftools", "isec", "-p", str(isec_tmp3), "-Ov", str(isec_tmp1 / "0000.vcf.gz"), str(isec_tmp2 / "0000.vcf.gz")], check=True)
+    subprocess.run(
+        [
+            "bcftools",
+            "isec",
+            "-p",
+            str(isec_tmp3),
+            "-Ov",
+            str(isec_tmp1 / "0000.vcf.gz"),
+            str(isec_tmp2 / "0000.vcf.gz"),
+        ],
+        check=True,
+    )
 
     isec_result = isec_tmp3 / "0002.vcf"
     if not isec_result.exists():
-        raise RuntimeError(f"Expected bcftools isec output was not created for sample {sample_id}: {isec_result}")
+        raise RuntimeError(
+            f"Expected bcftools isec output was not created for sample {sample_id}: {isec_result}"
+        )
 
     isec_result.rename(output_vcf_uncompressed)
 
@@ -521,11 +720,21 @@ def FILTER_BLACKLIST_VARIANTS(vcf_path, sample_id, work_dir, gnomad_refs, overwr
     subprocess.run(["tabix", "-f", "-p", "vcf", str(output_vcf)], check=True)
 
     if not output_vcf.exists():
-        raise RuntimeError(f"FILTER_BLACKLIST_VARIANTS output VCF was not created for sample {sample_id}: {output_vcf}")
+        raise RuntimeError(
+            f"FILTER_BLACKLIST_VARIANTS output VCF was not created for sample {sample_id}: {output_vcf}"
+        )
     if not output_tbi.exists():
-        raise RuntimeError(f"FILTER_BLACKLIST_VARIANTS output TBI was not created for sample {sample_id}: {output_tbi}")
+        raise RuntimeError(
+            f"FILTER_BLACKLIST_VARIANTS output TBI was not created for sample {sample_id}: {output_tbi}"
+        )
 
-    count_result = subprocess.run(f"bcftools view -H {output_vcf} | wc -l", shell=True, check=True, text=True, capture_output=True)
+    count_result = subprocess.run(
+        f"bcftools view -H {output_vcf} | wc -l",
+        shell=True,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
     variant_count = int(count_result.stdout.strip())
 
     metadata = {
@@ -552,6 +761,7 @@ def FILTER_BLACKLIST_VARIANTS(vcf_path, sample_id, work_dir, gnomad_refs, overwr
 
     return output_vcf, output_tbi
 
+
 def ENSURE_VCF_NON_EMPTY(vcf_path, sample_id, work_dir, overwrite=False):
     vcf_path = Path(vcf_path)
     work_dir = Path(work_dir)
@@ -561,7 +771,9 @@ def ENSURE_VCF_NON_EMPTY(vcf_path, sample_id, work_dir, overwrite=False):
 
     input_tbi = Path(str(vcf_path) + ".tbi")
     if not input_tbi.exists():
-        raise FileNotFoundError(f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}")
+        raise FileNotFoundError(
+            f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}"
+        )
 
     sample_dir = work_dir / "process_vcf" / sample_id
     sample_dir.mkdir(parents=True, exist_ok=True)
@@ -575,13 +787,19 @@ def ENSURE_VCF_NON_EMPTY(vcf_path, sample_id, work_dir, overwrite=False):
         if non_empty_flag.exists():
             return vcf_path
 
-    count_result = subprocess.run(f"bcftools view -H {vcf_path} | wc -l", shell=True, check=True, text=True, capture_output=True)
+    count_result = subprocess.run(
+        f"bcftools view -H {vcf_path} | wc -l",
+        shell=True,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
     variant_count = int(count_result.stdout.strip())
 
     if variant_count > 0:
         with open(non_empty_flag, "w") as f:
             f.write(f"{variant_count}\n")
-        #print(f"[INFO] {sample_id}: Final pre-processed VCF has {variant_count} variants.")
+        # print(f"[INFO] {sample_id}: Final pre-processed VCF has {variant_count} variants.")
     else:
         raise RuntimeError(
             f"All variants contained only GT=0/0 or were filtered for sample {sample_id}. "
@@ -603,22 +821,38 @@ def ENSURE_VCF_NON_EMPTY(vcf_path, sample_id, work_dir, overwrite=False):
 
     return vcf_path
 
-def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None, max_workers=None, overwrite=False, keep_intermediate=True):
+
+def ProcessVCF(
+    samplesheet,
+    work_dir,
+    references,
+    fasta_references,
+    config=None,
+    max_workers=None,
+    overwrite=False,
+    keep_intermediate=True,
+):
     # Rebound onto the parameter name, so the eight pools below read unchanged.
     cfg = config or {}
-    max_workers = (max_workers or cfg.get("vcf_workers")
-                   or cfg.get("split_workers") or 1)
+    max_workers = max_workers or cfg.get("vcf_workers") or cfg.get("split_workers") or 1
 
-    #1.Make sure vcf is BGZIP and has .tbi
-    print('1/8. Checking and Converting files into BGZIP ...')
+    # 1.Make sure vcf is BGZIP and has .tbi
+    print("1/8. Checking and Converting files into BGZIP ...")
     tasks = []
     ok = fail = 0
     results = {}
 
-    with ThreadPoolExecutor(max_workers = max_workers) as ex:
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
         for row in samplesheet.itertuples(index=True):
             future = ex.submit(ENSURE_BGZIP_VCF, row.vcf_path, row.sampleID, work_dir, overwrite)
-            tasks.append({'index':row.Index,"sampleID": row.sampleID,"vcf_path": row.vcf_path,'future':future})    
+            tasks.append(
+                {
+                    "index": row.Index,
+                    "sampleID": row.sampleID,
+                    "vcf_path": row.vcf_path,
+                    "future": future,
+                }
+            )
         with tqdm(total=len(tasks), desc="ENSURE BGZIP VCF") as pbar:
             future_to_task = {task["future"]: task for task in tasks}
             for future in as_completed(future_to_task):
@@ -628,7 +862,10 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
 
                 try:
                     output_vcf, output_tbi = future.result()
-                    results[row_index] = {"bgzip_vcf_path": str(output_vcf), "bgzip_tbi_path": str(output_tbi)}
+                    results[row_index] = {
+                        "bgzip_vcf_path": str(output_vcf),
+                        "bgzip_tbi_path": str(output_tbi),
+                    }
                     ok += 1
                 except Exception as e:
                     fail += 1
@@ -641,20 +878,35 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
     processed_samplesheet = samplesheet.copy()
     for row_index, result in results.items():
         processed_samplesheet.loc[row_index, "bgzip_vcf_path"] = result["bgzip_vcf_path"]
-    
+
     if fail > 0:
         raise RuntimeError(f"ENSURE_BGZIP_VCF failed for {fail} sample(s).")
 
-    #2. Make sure it's not GVCF:
-    print('2/8. Checking and Converting .GVCF into .VCF ...')
+    # 2. Make sure it's not GVCF:
+    print("2/8. Checking and Converting .GVCF into .VCF ...")
     tasks = []
     results = {}
     ok = fail = 0
 
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
         for row in processed_samplesheet.itertuples(index=True):
-            future = ex.submit(CONVERT_GVCF, row.bgzip_vcf_path, row.sampleID, work_dir, fasta_references.fasta, references.chrmap_file, overwrite)
-            tasks.append({"index": row.Index, "sampleID": row.sampleID, "vcf_path": row.bgzip_vcf_path, "future": future,})
+            future = ex.submit(
+                CONVERT_GVCF,
+                row.bgzip_vcf_path,
+                row.sampleID,
+                work_dir,
+                fasta_references.fasta,
+                references.chrmap_file,
+                overwrite,
+            )
+            tasks.append(
+                {
+                    "index": row.Index,
+                    "sampleID": row.sampleID,
+                    "vcf_path": row.bgzip_vcf_path,
+                    "future": future,
+                }
+            )
 
         with tqdm(total=len(tasks), desc="CONVERT GVCF") as pbar:
             future_to_task = {task["future"]: task for task in tasks}
@@ -665,7 +917,10 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
 
                 try:
                     output_vcf, output_tbi = future.result()
-                    results[row_index] = {"nog_vcf_path": str(output_vcf), "nog_tbi_path": str(output_tbi)}
+                    results[row_index] = {
+                        "nog_vcf_path": str(output_vcf),
+                        "nog_tbi_path": str(output_tbi),
+                    }
                     ok += 1
 
                 except Exception as e:
@@ -680,20 +935,34 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
     processed_samplesheet["nog_vcf_path"] = None
     for row_index, result in results.items():
         processed_samplesheet.loc[row_index, "nog_vcf_path"] = result["nog_vcf_path"]
-    
+
     if fail > 0:
         raise RuntimeError(f"CONVERT_GVCF failed for {fail} sample(s).")
-    
+
     # 3. Normalize chromosome names and variant IDs
-    print('3/8. Normalizing chromosome names and variant IDs ...')
+    print("3/8. Normalizing chromosome names and variant IDs ...")
     tasks = []
     results = {}
     ok = fail = 0
 
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
         for row in processed_samplesheet.itertuples(index=True):
-            future = ex.submit(NORMALIZE_CHR_AND_ID, row.nog_vcf_path, row.sampleID, work_dir, references.chrmap_file, overwrite)
-            tasks.append({"index": row.Index, "sampleID": row.sampleID, "vcf_path": row.nog_vcf_path, "future": future})
+            future = ex.submit(
+                NORMALIZE_CHR_AND_ID,
+                row.nog_vcf_path,
+                row.sampleID,
+                work_dir,
+                references.chrmap_file,
+                overwrite,
+            )
+            tasks.append(
+                {
+                    "index": row.Index,
+                    "sampleID": row.sampleID,
+                    "vcf_path": row.nog_vcf_path,
+                    "future": future,
+                }
+            )
 
         with tqdm(total=len(tasks), desc="NORMALIZE CHR AND ID") as pbar:
             future_to_task = {task["future"]: task for task in tasks}
@@ -704,7 +973,10 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
 
                 try:
                     output_vcf, output_tbi = future.result()
-                    results[row_index] = {"chrid_vcf_path": str(output_vcf), "chrid_tbi_path": str(output_tbi)}
+                    results[row_index] = {
+                        "chrid_vcf_path": str(output_vcf),
+                        "chrid_tbi_path": str(output_tbi),
+                    }
                     ok += 1
                 except Exception as e:
                     fail += 1
@@ -723,15 +995,24 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
         raise RuntimeError(f"NORMALIZE_CHR_AND_ID failed for {fail} sample(s).")
 
     # 4. Filter variants that passed quality filters
-    print('4/8. Filtering variants passing quality filters ...')
+    print("4/8. Filtering variants passing quality filters ...")
     tasks = []
     results = {}
     ok = fail = 0
 
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
         for row in processed_samplesheet.itertuples(index=True):
-            future = ex.submit(FILTER_UNPASSED, row.chrid_vcf_path, row.sampleID, work_dir, overwrite)
-            tasks.append({"index": row.Index, "sampleID": row.sampleID, "vcf_path": row.chrid_vcf_path, "future": future})
+            future = ex.submit(
+                FILTER_UNPASSED, row.chrid_vcf_path, row.sampleID, work_dir, overwrite
+            )
+            tasks.append(
+                {
+                    "index": row.Index,
+                    "sampleID": row.sampleID,
+                    "vcf_path": row.chrid_vcf_path,
+                    "future": future,
+                }
+            )
 
         with tqdm(total=len(tasks), desc="FILTER UNPASSED") as pbar:
             future_to_task = {task["future"]: task for task in tasks}
@@ -742,7 +1023,10 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
 
                 try:
                     output_vcf, output_tbi = future.result()
-                    results[row_index] = {"filt_vcf_path": str(output_vcf), "filt_tbi_path": str(output_tbi)}
+                    results[row_index] = {
+                        "filt_vcf_path": str(output_vcf),
+                        "filt_tbi_path": str(output_tbi),
+                    }
                     ok += 1
                 except Exception as e:
                     fail += 1
@@ -761,15 +1045,24 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
         raise RuntimeError(f"FILTER_UNPASSED failed for {fail} sample(s).")
 
     # 5. Filter out homozygous reference records
-    print('5/8. Filtering out homozygous reference records ...')
+    print("5/8. Filtering out homozygous reference records ...")
     tasks = []
     results = {}
     ok = fail = 0
 
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
         for row in processed_samplesheet.itertuples(index=True):
-            future = ex.submit(FILTER_NONREF_VARIANTS, row.filt_vcf_path, row.sampleID, work_dir, overwrite)
-            tasks.append({"index": row.Index, "sampleID": row.sampleID, "vcf_path": row.filt_vcf_path, "future": future})
+            future = ex.submit(
+                FILTER_NONREF_VARIANTS, row.filt_vcf_path, row.sampleID, work_dir, overwrite
+            )
+            tasks.append(
+                {
+                    "index": row.Index,
+                    "sampleID": row.sampleID,
+                    "vcf_path": row.filt_vcf_path,
+                    "future": future,
+                }
+            )
 
         with tqdm(total=len(tasks), desc="FILTER NONREF VARIANTS") as pbar:
             future_to_task = {task["future"]: task for task in tasks}
@@ -794,21 +1087,36 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
     processed_samplesheet["filt_nonref_vcf_path"] = None
 
     for row_index, result in results.items():
-        processed_samplesheet.loc[row_index, "filt_nonref_vcf_path"] = result["filt_nonref_vcf_path"]
+        processed_samplesheet.loc[row_index, "filt_nonref_vcf_path"] = result[
+            "filt_nonref_vcf_path"
+        ]
 
     if fail > 0:
         raise RuntimeError(f"FILTER_NONREF_VARIANTS failed for {fail} sample(s).")
 
     # 6. Filter mitochondrial and unknown chromosomes
-    print('6/8. Removing mitochondrial and unknown chromosomes ...')
+    print("6/8. Removing mitochondrial and unknown chromosomes ...")
     tasks = []
     results = {}
     ok = fail = 0
 
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
         for row in processed_samplesheet.itertuples(index=True):
-            future = ex.submit(FILTER_MITO_AND_UNKNOWN_CHR, row.filt_nonref_vcf_path, row.sampleID, work_dir, overwrite)
-            tasks.append({"index": row.Index, "sampleID": row.sampleID, "vcf_path": row.filt_nonref_vcf_path, "future": future})
+            future = ex.submit(
+                FILTER_MITO_AND_UNKNOWN_CHR,
+                row.filt_nonref_vcf_path,
+                row.sampleID,
+                work_dir,
+                overwrite,
+            )
+            tasks.append(
+                {
+                    "index": row.Index,
+                    "sampleID": row.sampleID,
+                    "vcf_path": row.filt_nonref_vcf_path,
+                    "future": future,
+                }
+            )
 
         with tqdm(total=len(tasks), desc="FILTER MITO AND UNKNOWN CHR") as pbar:
             future_to_task = {task["future"]: task for task in tasks}
@@ -837,17 +1145,31 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
 
     if fail > 0:
         raise RuntimeError(f"FILTER_MITO_AND_UNKNOWN_CHR failed for {fail} sample(s).")
-    
+
     # 7. Filter blacklist variants
-    print('7/8. Filtering out Gnomad blacklist variants ...')
+    print("7/8. Filtering out Gnomad blacklist variants ...")
     tasks = []
     results = {}
     ok = fail = 0
 
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
         for row in processed_samplesheet.itertuples(index=True):
-            future = ex.submit(FILTER_BLACKLIST_VARIANTS, row.filt_rmMT_vcf_path, row.sampleID, work_dir, references.gnomad, overwrite)
-            tasks.append({"index": row.Index, "sampleID": row.sampleID, "vcf_path": row.filt_rmMT_vcf_path, "future": future})
+            future = ex.submit(
+                FILTER_BLACKLIST_VARIANTS,
+                row.filt_rmMT_vcf_path,
+                row.sampleID,
+                work_dir,
+                references.gnomad,
+                overwrite,
+            )
+            tasks.append(
+                {
+                    "index": row.Index,
+                    "sampleID": row.sampleID,
+                    "vcf_path": row.filt_rmMT_vcf_path,
+                    "future": future,
+                }
+            )
 
         with tqdm(total=len(tasks), desc="FILTER BLACKLIST VARIANTS") as pbar:
             future_to_task = {task["future"]: task for task in tasks}
@@ -878,15 +1200,24 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
         raise RuntimeError(f"FILTER_BLACKLIST_VARIANTS failed for {fail} sample(s).")
 
     # 8. Ensure final VCF is non-empty
-    print('8/8 Checking final VCF is non-empty ...')
+    print("8/8 Checking final VCF is non-empty ...")
     tasks = []
     results = {}
     ok = fail = 0
 
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
         for row in processed_samplesheet.itertuples(index=True):
-            future = ex.submit(ENSURE_VCF_NON_EMPTY, row.filt_rmBL_vcf_path, row.sampleID, work_dir, overwrite)
-            tasks.append({"index": row.Index, "sampleID": row.sampleID, "vcf_path": row.filt_rmBL_vcf_path, "future": future})
+            future = ex.submit(
+                ENSURE_VCF_NON_EMPTY, row.filt_rmBL_vcf_path, row.sampleID, work_dir, overwrite
+            )
+            tasks.append(
+                {
+                    "index": row.Index,
+                    "sampleID": row.sampleID,
+                    "vcf_path": row.filt_rmBL_vcf_path,
+                    "future": future,
+                }
+            )
 
         with tqdm(total=len(tasks), desc="ENSURE VCF NON EMPTY") as pbar:
             future_to_task = {task["future"]: task for task in tasks}
@@ -915,7 +1246,7 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
 
     if fail > 0:
         raise RuntimeError(f"ENSURE_VCF_NON_EMPTY failed for {fail} sample(s).")
-    
+
     if not keep_intermediate:
         print(f"Remove all intermediate results in {work_dir}/process_vcf/<sample_id>/")
         intermediate_cols = ["filt_vcf_path", "filt_nonref_vcf_path", "filt_rmMT_vcf_path"]
@@ -929,14 +1260,15 @@ def ProcessVCF(samplesheet, work_dir, references, fasta_references, config=None,
                         if p.exists() or p.is_symlink():
                             p.unlink()
 
-        processed_samplesheet = processed_samplesheet.drop(columns=[col for col in intermediate_cols if col in processed_samplesheet.columns])
+        processed_samplesheet = processed_samplesheet.drop(
+            columns=[col for col in intermediate_cols if col in processed_samplesheet.columns]
+        )
         return processed_samplesheet
     else:
         print(f"Keep all intermediate results in {work_dir}/process_vcf/<sample_id>/")
         return processed_samplesheet
 
 
-    
 def SPLIT_VCF_BY_CHROMOSOME(vcf_path, sample_id, work_dir, overwrite=False):
     vcf_path = Path(vcf_path)
     work_dir = Path(work_dir)
@@ -946,7 +1278,9 @@ def SPLIT_VCF_BY_CHROMOSOME(vcf_path, sample_id, work_dir, overwrite=False):
 
     input_tbi = Path(str(vcf_path) + ".tbi")
     if not input_tbi.exists():
-        raise FileNotFoundError(f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}")
+        raise FileNotFoundError(
+            f"Input VCF index .tbi not found for sample {sample_id}: {input_tbi}"
+        )
 
     sample_dir = work_dir / "features" / sample_id
     sample_dir.mkdir(parents=True, exist_ok=True)
@@ -995,15 +1329,24 @@ def SPLIT_VCF_BY_CHROMOSOME(vcf_path, sample_id, work_dir, overwrite=False):
 
     return output_vcfs
 
-def ANNOTATE_BY_VEP(chr_vcf_path, sample_id, work_dir, references, fasta_references,
-                    singularity_images, ref_ver, fork=4, buffer_size = 50, overwrite=False):
+
+def ANNOTATE_BY_VEP(
+    chr_vcf_path,
+    sample_id,
+    work_dir,
+    references,
+    fasta_references,
+    singularity_images,
+    ref_ver,
+    fork=4,
+    buffer_size=50,
+    overwrite=False,
+):
     chr_vcf_path = Path(chr_vcf_path)
     work_dir = Path(work_dir)
 
     if not chr_vcf_path.exists():
-        raise FileNotFoundError(
-            f"Input chr VCF not found for sample {sample_id}: {chr_vcf_path}"
-        )
+        raise FileNotFoundError(f"Input chr VCF not found for sample {sample_id}: {chr_vcf_path}")
 
     sample_dir = work_dir / "features" / sample_id
     sample_dir.mkdir(parents=True, exist_ok=True)
@@ -1027,33 +1370,44 @@ def ANNOTATE_BY_VEP(chr_vcf_path, sample_id, work_dir, references, fasta_referen
     vep_refs = references.vep
     sif_path = singularity_images.vep
 
-    bind_paths = sorted({
-        str(vep_refs.cache_dir),
-        str(vep_refs.plugins_dir.parent),
-        str(work_dir),
-    })
+    bind_paths = sorted(
+        {
+            str(vep_refs.cache_dir),
+            str(vep_refs.plugins_dir.parent),
+            str(work_dir),
+        }
+    )
     bind_args = []
     for p in bind_paths:
         bind_args.extend(["--bind", f"{p}:{p}"])
 
     vep_cmd = [
-        "singularity", "exec",
+        "singularity",
+        "exec",
         *bind_args,
         str(sif_path),
         "/opt/vep/src/ensembl-vep/vep",
-        "--dir_cache", str(vep_refs.cache_dir),
-        "--dir_plugins", str(vep_refs.plugins_dir),
-        "--fork", str(fork),
+        "--dir_cache",
+        str(vep_refs.cache_dir),
+        "--dir_plugins",
+        str(vep_refs.plugins_dir),
+        "--fork",
+        str(fork),
         "--everything",
-        "--format", "vcf",
+        "--format",
+        "vcf",
         "--cache",
         "--offline",
         "--tab",
         "--force_overwrite",
-        "--species", "homo_sapiens",
-        "--assembly", ref_assembly,
-        "--individual", "all",
-        "--buffer_size", str(buffer_size),
+        "--species",
+        "homo_sapiens",
+        "--assembly",
+        ref_assembly,
+        "--individual",
+        "all",
+        "--buffer_size",
+        str(buffer_size),
         "--custom",
         f"{vep_refs.custom_gnomad},gnomADg,vcf,exact,0,AF,AF_popmax,controls_nhomalt",
         "--custom",
@@ -1061,13 +1415,18 @@ def ANNOTATE_BY_VEP(chr_vcf_path, sample_id, work_dir, references, fasta_referen
         "--custom",
         f"{vep_refs.custom_hgmd},hgmd,vcf,exact,0,CLASS,GENE,PHEN,RANKSCORE",
         "--af_gnomad",
-        "--plugin", f"REVEL,{vep_refs.plugin_revel},ALL",
+        "--plugin",
+        f"REVEL,{vep_refs.plugin_revel},ALL",
         "--plugin",
         f"SpliceAI,snv={vep_refs.plugin_spliceai_snv},indel={vep_refs.plugin_spliceai_indel},cutoff=0.5",
-        "--plugin", f"CADD,{vep_refs.plugin_cadd},ALL",
-        "--plugin", f"dbNSFP,{vep_refs.plugin_dbnsfp},ALL",
-        "--input_file", str(chr_vcf_path),
-        "--output_file", str(output_txt),
+        "--plugin",
+        f"CADD,{vep_refs.plugin_cadd},ALL",
+        "--plugin",
+        f"dbNSFP,{vep_refs.plugin_dbnsfp},ALL",
+        "--input_file",
+        str(chr_vcf_path),
+        "--output_file",
+        str(output_txt),
     ]
 
     # Redirect VEP's noisy stdout/stderr to a per-task log file so the notebook
@@ -1080,7 +1439,8 @@ def ANNOTATE_BY_VEP(chr_vcf_path, sample_id, work_dir, references, fasta_referen
             # Re-raise with the log path appended so the orchestrator's error
             # message points the user to the log.
             raise subprocess.CalledProcessError(
-                e.returncode, e.cmd,
+                e.returncode,
+                e.cmd,
                 output=f"VEP failed. See log for details: {log_path}",
             ) from e
 
@@ -1092,9 +1452,18 @@ def ANNOTATE_BY_VEP(chr_vcf_path, sample_id, work_dir, references, fasta_referen
 
     return output_txt
 
-def ANNOTATE_BY_MODULES(vep_txt_path, sample_id, hgmd_sim_path, omim_sim_path,
-                        work_dir, references, ref_ver,
-                        enable_lit=False, overwrite=False):
+
+def ANNOTATE_BY_MODULES(
+    vep_txt_path,
+    sample_id,
+    hgmd_sim_path,
+    omim_sim_path,
+    work_dir,
+    references,
+    ref_ver,
+    enable_lit=False,
+    overwrite=False,
+):
     """
     Run AIM's feature_main.py on one (sample, chr) to produce a per-chr scores CSV.
     Direct port of the Nextflow ANNOTATE_BY_MODULES process.
@@ -1102,8 +1471,8 @@ def ANNOTATE_BY_MODULES(vep_txt_path, sample_id, hgmd_sim_path, omim_sim_path,
     vep_txt_path = Path(vep_txt_path)
     work_dir = Path(work_dir)
 
-    vep_basename = vep_txt_path.name[:-len(".txt")]          # "chr1.vep"
-    chr_label = vep_txt_path.name.replace(".vep.txt", "")    # "chr1"
+    vep_basename = vep_txt_path.name[: -len(".txt")]  # "chr1.vep"
+    chr_label = vep_txt_path.name.replace(".vep.txt", "")  # "chr1"
 
     sample_dir = work_dir / "features" / sample_id
     sample_dir.mkdir(parents=True, exist_ok=True)
@@ -1127,13 +1496,20 @@ def ANNOTATE_BY_MODULES(vep_txt_path, sample_id, hgmd_sim_path, omim_sim_path,
     cmd = [
         sys.executable,
         str(references.aim_bin_dir / "feature_main.py"),
-        "-inFileType", "vepAnnotTab",
-        "-patientFileType", "one",
-        "-diseaseInh", "AD",
-        "-genomeRef", ref_ver,
-        "-varFile", str(vep_txt_path.resolve()),
-        "-patientHPOsimiOMIM", str(Path(omim_sim_path).resolve()),
-        "-patientHPOsimiHGMD", str(Path(hgmd_sim_path).resolve()),
+        "-inFileType",
+        "vepAnnotTab",
+        "-patientFileType",
+        "one",
+        "-diseaseInh",
+        "AD",
+        "-genomeRef",
+        ref_ver,
+        "-varFile",
+        str(vep_txt_path.resolve()),
+        "-patientHPOsimiOMIM",
+        str(Path(omim_sim_path).resolve()),
+        "-patientHPOsimiHGMD",
+        str(Path(hgmd_sim_path).resolve()),
     ]
     if enable_lit:
         cmd.append("-enableLIT")
@@ -1147,8 +1523,7 @@ def ANNOTATE_BY_MODULES(vep_txt_path, sample_id, hgmd_sim_path, omim_sim_path,
     return output_csv
 
 
-def Process_Pred_Score(sample_id, pred_path, score_path,
-                       protein_coding_genes, mane_trascripts):
+def Process_Pred_Score(sample_id, pred_path, score_path, protein_coding_genes, mane_trascripts):
     """
     Join feature matrix (matrix.txt) with per-transcript gene info
     (scores.txt.gz). For each (varId, geneSymbol), keep the transcript
@@ -1159,8 +1534,7 @@ def Process_Pred_Score(sample_id, pred_path, score_path,
     Predictions = Predictions.rename(columns={Predictions.columns[0]: "varId"})
     if Predictions.shape[0] < 1 or Predictions.shape[1] < 1:
         raise ValueError(
-            f"Prediction file for {sample_id} is not correct "
-            "- Too few variants or too few features"
+            f"Prediction file for {sample_id} is not correct - Too few variants or too few features"
         )
 
     # Score file: only read needed columns
@@ -1174,14 +1548,15 @@ def Process_Pred_Score(sample_id, pred_path, score_path,
 
     dtype_map = {c: "string" for c in use_cols}
     Variant_Symbol = pd.read_csv(
-        score_path, sep="\t", compression="infer",
-        usecols=use_cols, dtype=dtype_map,
+        score_path,
+        sep="\t",
+        compression="infer",
+        usecols=use_cols,
+        dtype=dtype_map,
     )
 
     # Filter to protein-coding genes
-    Variant_Symbol = Variant_Symbol[
-        Variant_Symbol['geneSymbol'].isin(protein_coding_genes)
-    ].copy()
+    Variant_Symbol = Variant_Symbol[Variant_Symbol["geneSymbol"].isin(protein_coding_genes)].copy()
 
     # Split HGVSc to transcript_id + HGVSc_core
     tmp = Variant_Symbol["HGVSc"].str.split(":", n=1, expand=True)
@@ -1189,9 +1564,9 @@ def Process_Pred_Score(sample_id, pred_path, score_path,
     Variant_Symbol["HGVSc_core"] = tmp[1].fillna("-")
 
     # Disease-likelihood transcript score
-    Variant_Symbol['is_mane'] = Variant_Symbol['transcript_id'].isin(mane_trascripts)
-    Variant_Symbol['has_hgvsp'] = ~Variant_Symbol['HGVSp'].isin({'-'})
-    Variant_Symbol['has_hgvsc'] = ~Variant_Symbol['HGVSc'].isin({'-'})
+    Variant_Symbol["is_mane"] = Variant_Symbol["transcript_id"].isin(mane_trascripts)
+    Variant_Symbol["has_hgvsp"] = ~Variant_Symbol["HGVSp"].isin({"-"})
+    Variant_Symbol["has_hgvsc"] = ~Variant_Symbol["HGVSc"].isin({"-"})
     Variant_Symbol["transcript_score"] = (
         4 * Variant_Symbol["is_mane"].astype(int)
         + 2 * Variant_Symbol["has_hgvsp"].astype(int)
@@ -1199,21 +1574,27 @@ def Process_Pred_Score(sample_id, pred_path, score_path,
     )
 
     # Per (varId, geneSymbol): keep highest-score transcript
-    idx = Variant_Symbol.groupby(['varId', 'geneSymbol'])["transcript_score"].idxmax()
+    idx = Variant_Symbol.groupby(["varId", "geneSymbol"])["transcript_score"].idxmax()
     Variant_Symbol = Variant_Symbol.loc[idx].reset_index(drop=True)
 
     if len(Variant_Symbol) < 1:
         print(f"No intersection between pred and score - {sample_id}")
-    
+
     Variant_Symbol["is_causal"] = 0
-    Merged = Predictions.merge(Variant_Symbol, on='varId', how='inner')
+    Merged = Predictions.merge(Variant_Symbol, on="varId", how="inner")
     Merged["identifier"] = sample_id
     return Merged
 
 
-def vtg_process_one(sample_id, pred_path, score_path,
-                    protein_coding_genes, mane_trascripts,
-                    output_path: Path, overwrite: bool = False) -> int:
+def vtg_process_one(
+    sample_id,
+    pred_path,
+    score_path,
+    protein_coding_genes,
+    mane_trascripts,
+    output_path: Path,
+    overwrite: bool = False,
+) -> int:
     """
     Run VarToGene for one sample, write <sample>.vartogene.feather.
     Atomic write via .tmp + os.replace for crash safety.
@@ -1223,12 +1604,16 @@ def vtg_process_one(sample_id, pred_path, score_path,
 
     tmp = output_path.parent / f".{output_path.name}.tmp"
     MergedFile = Process_Pred_Score(
-        sample_id, pred_path, score_path,
-        protein_coding_genes, mane_trascripts,
+        sample_id,
+        pred_path,
+        score_path,
+        protein_coding_genes,
+        mane_trascripts,
     )
     MergedFile.to_feather(tmp)
     os.replace(tmp, output_path)
     return 1
+
 
 def run_var_to_gene_parallel(samplesheet, references, max_workers, overwrite=False):
     """
@@ -1240,12 +1625,8 @@ def run_var_to_gene_parallel(samplesheet, references, max_workers, overwrite=Fal
     # Load gene/transcript references once
     gencode = pd.read_feather(references.rarecollab.gencode_annot)
     mane = pd.read_feather(references.rarecollab.mane_transcript)
-    protein_coding_genes = set(
-        gencode.loc[gencode['gene_type'] == 'protein_coding', 'gene_name']
-    )
-    mane_trascripts = set(
-        mane['transcript_id'].str.split('.').str[0].dropna()
-    )
+    protein_coding_genes = set(gencode.loc[gencode["gene_type"] == "protein_coding", "gene_name"])
+    mane_trascripts = set(mane["transcript_id"].str.split(".").str[0].dropna())
 
     output_paths = {}
     ok = fail = 0
@@ -1260,9 +1641,13 @@ def run_var_to_gene_parallel(samplesheet, references, max_workers, overwrite=Fal
 
             fut = ex.submit(
                 vtg_process_one,
-                sample_id, pred_path, score_path,
-                protein_coding_genes, mane_trascripts,
-                output_path, overwrite,
+                sample_id,
+                pred_path,
+                score_path,
+                protein_coding_genes,
+                mane_trascripts,
+                output_path,
+                overwrite,
             )
             futures[fut] = (row.Index, output_path, sample_id)
 
@@ -1286,9 +1671,16 @@ def run_var_to_gene_parallel(samplesheet, references, max_workers, overwrite=Fal
     return output_paths
 
 
-def GenerateFeatures(samplesheet, work_dir, references,
-                    fasta_references, singularity_images, 
-                    ref_ver, config=None,overwrite=False):
+def GenerateFeatures(
+    samplesheet,
+    work_dir,
+    references,
+    fasta_references,
+    singularity_images,
+    ref_ver,
+    config=None,
+    overwrite=False,
+):
     """
     Generate AIM singleton features for all samples in the samplesheet.
 
@@ -1317,28 +1709,37 @@ def GenerateFeatures(samplesheet, work_dir, references,
         "hpo_workers": 1,
         "modules_workers": 1,
         "phrank_workers": 1,
-        "tier_workers": 1, 
+        "tier_workers": 1,
         "join_phrank_workers": 1,
         "merge_workers": 1,
         "vartogene_workers": 1,
     }
     cfg = {**default_config, **(config or {})}
 
-    #print("GenerateFeatures config:")
-    #for k, v in cfg.items():
+    # print("GenerateFeatures config:")
+    # for k, v in cfg.items():
     #    print(f"  {k} = {v}")
-    
+
     # 1. Split VCF by chromosome
     samplesheet = samplesheet.copy()
-    print('1/9. Splitting VCF by chromosome ...')
+    print("1/9. Splitting VCF by chromosome ...")
     tasks = []
     results = {}
     ok = fail = 0
 
     with ThreadPoolExecutor(max_workers=cfg["split_workers"]) as ex:
         for row in samplesheet.itertuples(index=True):
-            future = ex.submit(SPLIT_VCF_BY_CHROMOSOME, row.final_vcf_path, row.sampleID, work_dir, overwrite)
-            tasks.append({"index": row.Index, "sampleID": row.sampleID, "vcf_path": row.final_vcf_path, "future": future})
+            future = ex.submit(
+                SPLIT_VCF_BY_CHROMOSOME, row.final_vcf_path, row.sampleID, work_dir, overwrite
+            )
+            tasks.append(
+                {
+                    "index": row.Index,
+                    "sampleID": row.sampleID,
+                    "vcf_path": row.final_vcf_path,
+                    "future": future,
+                }
+            )
 
         with tqdm(total=len(tasks), desc="SPLIT VCF BY CHROMOSOME") as pbar:
             future_to_task = {task["future"]: task for task in tasks}
@@ -1368,9 +1769,8 @@ def GenerateFeatures(samplesheet, work_dir, references,
     if fail > 0:
         raise RuntimeError(f"SPLIT_VCF_BY_CHROMOSOME failed for {fail} sample(s).")
 
-    
     # 2. Annotate by VEP (parallel per (sample, chr))
-    print('2/9. Annotating each chr VCF with VEP ...')
+    print("2/9. Annotating each chr VCF with VEP ...")
     tasks = []
     vep_results = {}
     ok = fail = 0
@@ -1379,16 +1779,26 @@ def GenerateFeatures(samplesheet, work_dir, references,
         for row in samplesheet.itertuples(index=True):
             for chr_vcf in row.chr_vcf_paths:
                 future = ex.submit(
-                    ANNOTATE_BY_VEP, chr_vcf, row.sampleID, work_dir,
-                    references, fasta_references, singularity_images,
-                    ref_ver, cfg["vep_fork"], cfg["vep_buffer_size"], overwrite,
+                    ANNOTATE_BY_VEP,
+                    chr_vcf,
+                    row.sampleID,
+                    work_dir,
+                    references,
+                    fasta_references,
+                    singularity_images,
+                    ref_ver,
+                    cfg["vep_fork"],
+                    cfg["vep_buffer_size"],
+                    overwrite,
                 )
-                tasks.append({
-                    "index": row.Index,
-                    "sampleID": row.sampleID,
-                    "chr_vcf": chr_vcf,
-                    "future": future,
-                })
+                tasks.append(
+                    {
+                        "index": row.Index,
+                        "sampleID": row.sampleID,
+                        "chr_vcf": chr_vcf,
+                        "future": future,
+                    }
+                )
 
         with tqdm(total=len(tasks), desc="ANNOTATE BY VEP") as pbar:
             future_to_task = {task["future"]: task for task in tasks}
@@ -1419,9 +1829,8 @@ def GenerateFeatures(samplesheet, work_dir, references,
     if fail > 0:
         raise RuntimeError(f"ANNOTATE_BY_VEP failed for {fail} task(s).")
 
-    
     # 3. HPO similarity scoring (per sample) — ProcessPool
-    print('3/9. Computing HPO similarity to HGMD genes (-cz) and OMIM diseases (-dx) ...')
+    print("3/9. Computing HPO similarity to HGMD genes (-cz) and OMIM diseases (-dx) ...")
     hpo_results = run_hpo_sim_parallel(
         samplesheet=samplesheet,
         work_dir=work_dir,
@@ -1436,9 +1845,8 @@ def GenerateFeatures(samplesheet, work_dir, references,
         samplesheet.loc[row_index, "hgmd_sim_path"] = result["hgmd_sim_path"]
         samplesheet.loc[row_index, "omim_sim_path"] = result["omim_sim_path"]
 
-
     # 4. Annotate by feature modules (per sample, per chr)
-    print('4/9. Annotating VEP output with AIM feature modules ...')
+    print("4/9. Annotating VEP output with AIM feature modules ...")
     tasks = []
     ann_results = {}
     ok = fail = 0
@@ -1448,18 +1856,24 @@ def GenerateFeatures(samplesheet, work_dir, references,
             for vep_txt in row.vep_txt_paths:
                 future = ex.submit(
                     ANNOTATE_BY_MODULES,
-                    vep_txt, row.sampleID,
-                    row.hgmd_sim_path, row.omim_sim_path,
-                    work_dir, references, ref_ver,
+                    vep_txt,
+                    row.sampleID,
+                    row.hgmd_sim_path,
+                    row.omim_sim_path,
+                    work_dir,
+                    references,
+                    ref_ver,
                     False,
                     overwrite,
                 )
-                tasks.append({
-                    "index": row.Index,
-                    "sampleID": row.sampleID,
-                    "vep_txt": vep_txt,
-                    "future": future,
-                })
+                tasks.append(
+                    {
+                        "index": row.Index,
+                        "sampleID": row.sampleID,
+                        "vep_txt": vep_txt,
+                        "future": future,
+                    }
+                )
 
         with tqdm(total=len(tasks), desc="ANNOTATE BY MODULES") as pbar:
             future_to_task = {task["future"]: task for task in tasks}
@@ -1490,15 +1904,15 @@ def GenerateFeatures(samplesheet, work_dir, references,
     if fail > 0:
         raise RuntimeError(f"ANNOTATE_BY_MODULES failed for {fail} task(s).")
 
-    
     # 5. Phrank scoring (per sample)
-    print('5/9. Computing Phrank scores ...')
+    print("5/9. Computing Phrank scores ...")
     phrank_results = run_phrank_parallel(
         samplesheet=samplesheet,
         work_dir=work_dir,
         references=references,
         max_workers=cfg["phrank_workers"],
-        overwrite=overwrite)
+        overwrite=overwrite,
+    )
 
     # Update samplesheet
     samplesheet["phrank_txt_path"] = None
@@ -1506,7 +1920,7 @@ def GenerateFeatures(samplesheet, work_dir, references,
         samplesheet.loc[row_index, "phrank_txt_path"] = path
 
     # step 6. Annotating tier classifications (per chr)
-    print('6/9. Annotating tier classifications ...')
+    print("6/9. Annotating tier classifications ...")
     tier_results = run_annotate_tier_parallel(
         samplesheet=samplesheet,
         work_dir=work_dir,
@@ -1522,7 +1936,7 @@ def GenerateFeatures(samplesheet, work_dir, references,
         samplesheet.at[row_index, "tier_tsv_paths"] = paths
 
     # Step 7: JOIN_PHRANK
-    print('7/9. Joining phrank + clinvar/hgmd expansions ...')
+    print("7/9. Joining phrank + clinvar/hgmd expansions ...")
     join_results = run_join_phrank_parallel(
         samplesheet=samplesheet,
         work_dir=work_dir,
@@ -1536,9 +1950,9 @@ def GenerateFeatures(samplesheet, work_dir, references,
     samplesheet["joined_scores_paths"] = samplesheet["joined_scores_paths"].astype(object)
     for row_index, paths in join_results.items():
         samplesheet.at[row_index, "joined_scores_paths"] = paths
-    
+
     # Step 8: MERGE_SCORES_BY_CHROMOSOME
-    print('8/9. Merging scores + final feature engineering ...')
+    print("8/9. Merging scores + final feature engineering ...")
     merge_results = run_merge_parallel(
         samplesheet=samplesheet,
         work_dir=work_dir,
@@ -1555,7 +1969,7 @@ def GenerateFeatures(samplesheet, work_dir, references,
         samplesheet.loc[row_index, "scores_long_path"] = result["scores_long_path"]
 
     # ===== Step 9: VAR_TO_GENE (new) =====
-    print('9/9. Variant-to-Gene join + transcript dedup ...')
+    print("9/9. Variant-to-Gene join + transcript dedup ...")
     vtg_results = run_var_to_gene_parallel(
         samplesheet=samplesheet,
         references=references,
@@ -1570,14 +1984,15 @@ def GenerateFeatures(samplesheet, work_dir, references,
     samplesheet_out_path = Path(work_dir) / "samplesheet_with_paths.csv"
     samplesheet.to_csv(samplesheet_out_path, index=False)
     print(f"Saved samplesheet to: {samplesheet_out_path}")
-    
+
     return samplesheet
 
-#------------------------------------------------------------
-#------------------------------------------------------------
-#--------------------------RNA module------------------------
-#------------------------------------------------------------
-#------------------------------------------------------------
+
+# ------------------------------------------------------------
+# ------------------------------------------------------------
+# --------------------------RNA module------------------------
+# ------------------------------------------------------------
+# ------------------------------------------------------------
 
 # ===========================================================================
 # RNA pipeline
@@ -1594,11 +2009,18 @@ def GenerateFeatures(samplesheet, work_dir, references,
 # ===========================================================================
 
 
-def ProcessBAM(samplesheet, work_path, rna_background=None,
-               fasta_references=None, overwrite=False,
-               max_workers=None, threads_per_sample=None,
-               normalise_workers=None,
-               max_reads=200000, target_informative=2000):
+def ProcessBAM(
+    samplesheet,
+    work_path,
+    rna_background=None,
+    fasta_references=None,
+    overwrite=False,
+    max_workers=None,
+    threads_per_sample=None,
+    normalise_workers=None,
+    max_reads=200000,
+    target_informative=2000,
+):
     """
     Index every RNA BAM in the cohort and resolve its library layout.
 
@@ -1638,24 +2060,28 @@ def ProcessBAM(samplesheet, work_path, rna_background=None,
         so later steps read the right file without knowing this happened.
     """
     if shutil.which("samtools") is None:
-        raise RuntimeError("samtools was not found on PATH. Run "
-                           "Setup.CheckRequiredTools() for instructions.")
+        raise RuntimeError(
+            "samtools was not found on PATH. Run Setup.CheckRequiredTools() for instructions."
+        )
     # Checked here rather than when the normalisation pass starts: that is at
     # the far end of processing every BAM in the cohort, and a missing tool
     # should not cost an hour to discover.
     if fasta_references is not None and shutil.which("gatk") is None:
-        raise RuntimeError("gatk was not found on PATH, but fasta_references "
-                           "was given for contig normalisation. Run "
-                           "Setup.CheckRequiredTools(need_rna=True) for "
-                           "instructions, or omit fasta_references to skip it.")
+        raise RuntimeError(
+            "gatk was not found on PATH, but fasta_references "
+            "was given for contig normalisation. Run "
+            "Setup.CheckRequiredTools(need_rna=True) for "
+            "instructions, or omit fasta_references to skip it."
+        )
 
     out_root = Path(work_path) / "BAMInfo"
     out_root.mkdir(parents=True, exist_ok=True)
 
     frames = []
     if "rna_path" in samplesheet.columns:
-        has_rna = ~(samplesheet["rna_path"].isna()
-                    | (samplesheet["rna_path"].astype(str).str.strip() == ""))
+        has_rna = ~(
+            samplesheet["rna_path"].isna() | (samplesheet["rna_path"].astype(str).str.strip() == "")
+        )
         cases = samplesheet.loc[has_rna].copy()
         if not cases.empty:
             cases["sample_type"] = "case"
@@ -1665,16 +2091,23 @@ def ProcessBAM(samplesheet, work_path, rna_background=None,
         controls["sample_type"] = "control"
         frames.append(controls)
 
-    empty_result = pd.DataFrame(columns=["sampleID", "rna_path", "vcf_path",
-                                         "strand", "pairedEnd", "SeqLevelStyle",
-                                         "sample_type"])
+    empty_result = pd.DataFrame(
+        columns=[
+            "sampleID",
+            "rna_path",
+            "vcf_path",
+            "strand",
+            "pairedEnd",
+            "SeqLevelStyle",
+            "sample_type",
+        ]
+    )
     if not frames:
         print("No sample has an RNA file; skipping BAM processing.")
         return empty_result
 
     keep = ["sampleID", "rna_path", "vcf_path", "strand", "pairedEnd", "sample_type"]
-    cohort = pd.concat([f[[c for c in keep if c in f.columns]] for f in frames],
-                       ignore_index=True)
+    cohort = pd.concat([f[[c for c in keep if c in f.columns]] for f in frames], ignore_index=True)
     for column in ("strand", "pairedEnd"):
         if column not in cohort.columns:
             cohort[column] = "auto"
@@ -1690,16 +2123,21 @@ def ProcessBAM(samplesheet, work_path, rna_background=None,
     n_case = int((cohort["sample_type"] == "case").sum())
     n_control = int((cohort["sample_type"] == "control").sum())
     if n_case == 0:
-        print("No case sample has an RNA file; the RNA branch will be skipped.\n"
-              "  Background controls alone cannot produce patient results.")
+        print(
+            "No case sample has an RNA file; the RNA branch will be skipped.\n"
+            "  Background controls alone cannot produce patient results."
+        )
         return empty_result
 
     max_workers, threads_per_sample = _rna.recommend_bam_parallelism(
-        len(cohort), max_workers, threads_per_sample)
+        len(cohort), max_workers, threads_per_sample
+    )
 
-    print(f"Processing {len(cohort)} BAM file(s): {n_case} case, {n_control} control.\n"
-          f"Results are cached under {out_root} (overwrite={overwrite}).\n"
-          f"Using {max_workers} parallel worker(s), {threads_per_sample} thread(s) each.")
+    print(
+        f"Processing {len(cohort)} BAM file(s): {n_case} case, {n_control} control.\n"
+        f"Results are cached under {out_root} (overwrite={overwrite}).\n"
+        f"Using {max_workers} parallel worker(s), {threads_per_sample} thread(s) each."
+    )
 
     # One bad sample must not abort the batch. Failures are judged at the end: a
     # failed control is dropped the way LoadRNABackground drops missing files,
@@ -1708,8 +2146,8 @@ def ProcessBAM(samplesheet, work_path, rna_background=None,
         sample_id = str(row["sampleID"])
         try:
             record, notes = _rna.process_one_sample(
-                row, out_root, overwrite, threads_per_sample,
-                max_reads, target_informative)
+                row, out_root, overwrite, threads_per_sample, max_reads, target_informative
+            )
             return record, [(sample_id, n) for n in notes], None
         except Exception as exc:
             return None, [], (sample_id, row["sample_type"], str(exc))
@@ -1717,35 +2155,40 @@ def ProcessBAM(samplesheet, work_path, rna_background=None,
     started = time.time()
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [pool.submit(_run_one, row) for _, row in cohort.iterrows()]
-        outcomes = [f.result() for f in tqdm(as_completed(futures), total=len(futures),
-                                             desc="Processing BAMs", unit="sample")]
+        outcomes = [
+            f.result()
+            for f in tqdm(
+                as_completed(futures), total=len(futures), desc="Processing BAMs", unit="sample"
+            )
+        ]
     elapsed = time.time() - started
 
     records, notes, failures = [], [], []
     for record, sample_notes, failure in outcomes:
         notes.extend(sample_notes)
-        (records if failure is None else failures).append(
-            record if failure is None else failure)
+        (records if failure is None else failures).append(record if failure is None else failure)
 
     if failures:
         failed_controls = [s for s, kind, _ in failures if kind == "control"]
         failed_cases = [s for s, kind, _ in failures if kind == "case"]
         if failed_controls:
-            print(f"\nWARNING: dropping {len(failed_controls)} background "
-                  f"control(s) that could not be processed: {failed_controls}")
+            print(
+                f"\nWARNING: dropping {len(failed_controls)} background "
+                f"control(s) that could not be processed: {failed_controls}"
+            )
         if failed_cases:
-            detail = "\n".join(f"  {s}: {msg}" for s, kind, msg in failures
-                               if kind == "case")
-            raise RuntimeError(f"{len(failed_cases)} case sample(s) could not be "
-                               f"processed, so they would have no RNA "
-                               f"evidence:\n{detail}")
+            detail = "\n".join(f"  {s}: {msg}" for s, kind, msg in failures if kind == "case")
+            raise RuntimeError(
+                f"{len(failed_cases)} case sample(s) could not be "
+                f"processed, so they would have no RNA "
+                f"evidence:\n{detail}"
+            )
     if not records:
         raise RuntimeError("No BAM file could be processed successfully.")
 
     result = pd.DataFrame(records)
     order = {sid: i for i, sid in enumerate(cohort["sampleID"])}
-    result = (result.sort_values("sampleID", key=lambda s: s.map(order))
-              .reset_index(drop=True))
+    result = result.sort_values("sampleID", key=lambda s: s.map(order)).reset_index(drop=True)
 
     # vcf_path is joined back from the samplesheet rather than carried through
     # the per-sample record: that record is cached in bam_info.json and
@@ -1765,38 +2208,48 @@ def ProcessBAM(samplesheet, work_path, rna_background=None,
     def _tally(column):
         return ", ".join(f"{v}={c}" for v, c in result[column].value_counts().items())
 
-    print(f"\nDone. {len(result)} BAM file(s) in {elapsed:.0f}s "
-          f"({n_cached} from cache, {n_built} newly indexed).\n"
-          f"  strand:    {_tally('strand')}\n"
-          f"  pairedEnd: {_tally('pairedEnd')}\n"
-          f"  contigs:   {_tally('SeqLevelStyle')}")
+    print(
+        f"\nDone. {len(result)} BAM file(s) in {elapsed:.0f}s "
+        f"({n_cached} from cache, {n_built} newly indexed).\n"
+        f"  strand:    {_tally('strand')}\n"
+        f"  pairedEnd: {_tally('pairedEnd')}\n"
+        f"  contigs:   {_tally('SeqLevelStyle')}"
+    )
 
     styles = set(result["SeqLevelStyle"]) - {"unknown"}
     if len(styles) > 1:
         breakdown = result.groupby("SeqLevelStyle")["sampleID"].apply(list).to_dict()
-        print(f"\nNOTE: the cohort mixes chromosome naming styles: {breakdown}\n"
-              f"  FRASER can reconcile this, but only via the SeqLevelStyle "
-              f"column in its colData; without it the styles stay disjoint and "
-              f"the model fits on non-overlapping junctions with no error. "
-              f"Reconciling also prunes to standard chromosomes.")
+        print(
+            f"\nNOTE: the cohort mixes chromosome naming styles: {breakdown}\n"
+            f"  FRASER can reconcile this, but only via the SeqLevelStyle "
+            f"column in its colData; without it the styles stay disjoint and "
+            f"the model fits on non-overlapping junctions with no error. "
+            f"Reconciling also prunes to standard chromosomes."
+        )
 
     strands = set(result["strand"])
     if "unstranded" in strands and strands & {"forward", "reverse"}:
         offenders = result.loc[result["strand"] == "unstranded", "sampleID"].tolist()
-        print(f"\nWARNING: {len(offenders)} unstranded sample(s) sit in an "
-              f"otherwise stranded cohort: {offenders}\n"
-              f"  FRASER refuses this outright. Unstranded controls will have to "
-              f"be dropped before the FRASER step.")
+        print(
+            f"\nWARNING: {len(offenders)} unstranded sample(s) sit in an "
+            f"otherwise stranded cohort: {offenders}\n"
+            f"  FRASER refuses this outright. Unstranded controls will have to "
+            f"be dropped before the FRASER step."
+        )
 
-    missing_vcf = result.loc[(result["sample_type"] == "case")
-                             & (result["vcf_path"] == ""), "sampleID"].tolist()
+    missing_vcf = result.loc[
+        (result["sample_type"] == "case") & (result["vcf_path"] == ""), "sampleID"
+    ].tolist()
     if missing_vcf:
-        print(f"\nNOTE: {len(missing_vcf)} case sample(s) have no vcf_path: "
-              f"{missing_vcf}\n  RunASE needs the patient's own heterozygous "
-              f"sites and will skip them; FRASER and OUTRIDER are unaffected.")
+        print(
+            f"\nNOTE: {len(missing_vcf)} case sample(s) have no vcf_path: "
+            f"{missing_vcf}\n  RunASE needs the patient's own heterozygous "
+            f"sites and will skip them; FRASER and OUTRIDER are unaffected."
+        )
 
-    result = result[["sampleID", "rna_path", "vcf_path", "strand", "pairedEnd",
-                     "SeqLevelStyle", "sample_type"]].reset_index(drop=True)
+    result = result[
+        ["sampleID", "rna_path", "vcf_path", "strand", "pairedEnd", "SeqLevelStyle", "sample_type"]
+    ].reset_index(drop=True)
 
     # Normalisation runs after detection, not before. strand and pairedEnd are
     # read from the alignments and are unaffected by which contigs survive,
@@ -1810,18 +2263,25 @@ def ProcessBAM(samplesheet, work_path, rna_background=None,
         # themselves. Rewriting the background would duplicate hundreds of
         # gigabytes to no purpose.
         cases = result.loc[result["sample_type"] == "case"]
-        paths = _rna.normalise_bams_parallel(cases, out_root, fasta_references,
-                                             overwrite=overwrite,
-                                             max_workers=normalise_workers)
-        result["rna_path"] = (result["sampleID"].astype(str).map(paths)
-                              .fillna(result["rna_path"]))
+        paths = _rna.normalise_bams_parallel(
+            cases, out_root, fasta_references, overwrite=overwrite, max_workers=normalise_workers
+        )
+        result["rna_path"] = result["sampleID"].astype(str).map(paths).fillna(result["rna_path"])
 
     return result
 
 
-def RunFRASER(rna_cohort, work_path, references, overwrite=False,
-              n_threads=None, max_attempts=6, analysis_name="my_work",
-              count_workers=None, fit_threads=None):
+def RunFRASER(
+    rna_cohort,
+    work_path,
+    references,
+    overwrite=False,
+    n_threads=None,
+    max_attempts=6,
+    analysis_name="my_work",
+    count_workers=None,
+    fit_threads=None,
+):
     """
     Run FRASER 2.0 across the whole RNA cohort, writing one table per case.
 
@@ -1878,15 +2338,26 @@ def RunFRASER(rna_cohort, work_path, references, overwrite=False,
     """
     if rna_cohort is None:
         print("RNA cohort is empty; skipping FRASER.")
-        return pd.DataFrame(columns=["sampleID", "rna_path", "strand", "pairedEnd",
-                                     "SeqLevelStyle", "sample_type", "fraser_path"])
+        return pd.DataFrame(
+            columns=[
+                "sampleID",
+                "rna_path",
+                "strand",
+                "pairedEnd",
+                "SeqLevelStyle",
+                "sample_type",
+                "fraser_path",
+            ]
+        )
     if rna_cohort.empty:
         print("RNA cohort is empty; skipping FRASER.")
         return _rna.attach_output_column(rna_cohort, "fraser_path", {})
 
     if shutil.which("Rscript") is None:
-        raise RuntimeError("Rscript was not found on PATH. Run "
-                           "Setup.CheckRequiredTools(need_rna=True) for instructions.")
+        raise RuntimeError(
+            "Rscript was not found on PATH. Run "
+            "Setup.CheckRequiredTools(need_rna=True) for instructions."
+        )
     r_script = _rna.rscript_path("run_fraser.R")
 
     fraser_root = Path(work_path) / "FraserRes"
@@ -1910,12 +2381,12 @@ def RunFRASER(rna_cohort, work_path, references, overwrite=False,
     # `case_ids and` matters: all([]) is True, so a cohort with no cases would
     # otherwise report itself finished.
     expected = [analysis_dir / sid / "junctions.feather" for sid in case_ids]
-    if (case_ids and all(p.exists() for p in expected)
-            and not overwrite and not membership_changed):
-        print(f"FRASER results already present for all {len(case_ids)} case(s).\n"
-              f"  Pass overwrite=True to re-run.")
-        return _rna.attach_output_column(rna_cohort, "fraser_path",
-                                         dict(zip(case_ids, expected)))
+    if case_ids and all(p.exists() for p in expected) and not overwrite and not membership_changed:
+        print(
+            f"FRASER results already present for all {len(case_ids)} case(s).\n"
+            f"  Pass overwrite=True to re-run."
+        )
+        return _rna.attach_output_column(rna_cohort, "fraser_path", dict(zip(case_ids, expected)))
 
     anno_path = out_dir / "sample_anno.tsv"
     anno.to_csv(anno_path, sep="\t", index=False)
@@ -1929,9 +2400,11 @@ def RunFRASER(rna_cohort, work_path, references, overwrite=False,
     # business. Per-sample split counts are membership-independent and shared,
     # and stay - they are the expensive ones.
     if membership_changed:
-        print(f"  cohort membership changed "
-              f"(+{len(set(roster) - set(previous))} / "
-              f"-{len(set(previous) - set(roster))}); clearing cohort-dependent state")
+        print(
+            f"  cohort membership changed "
+            f"(+{len(set(roster) - set(previous))} / "
+            f"-{len(set(previous) - set(roster))}); clearing cohort-dependent state"
+        )
         for stale in ("savedObjects", "cache/nonSplicedCounts", "cache/otherCounts"):
             shutil.rmtree(shared_dir / stale / analysis_name, ignore_errors=True)
     roster_file.write_text(json.dumps(roster, indent=2))
@@ -1941,7 +2414,9 @@ def RunFRASER(rna_cohort, work_path, references, overwrite=False,
     gene_ranges = Path(references.rarecollab.gene_ranges)
     if not gene_ranges.exists():
         print(f"  {gene_ranges.name} not in the reference bundle; generating it")
-        gene_ranges = _rna.write_gene_ranges(references.rarecollab.gencode_annot, shared_dir / "gene_ranges.tsv")
+        gene_ranges = _rna.write_gene_ranges(
+            references.rarecollab.gencode_annot, shared_dir / "gene_ranges.tsv"
+        )
 
     shutil.copy2(r_script, out_dir / "run_fraser.R")
 
@@ -1951,17 +2426,19 @@ def RunFRASER(rna_cohort, work_path, references, overwrite=False,
     # being throttled by that budget. n_threads sets both when given, which is
     # what callers written before the split expect.
     if count_workers is None:
-        count_workers = (n_threads if n_threads is not None
-                         else _rna.memory_safe_workers(cohort["rna_path"]))
+        count_workers = (
+            n_threads if n_threads is not None else _rna.memory_safe_workers(cohort["rna_path"])
+        )
     if fit_threads is None:
-        fit_threads = (n_threads if n_threads is not None
-                       else max(1, min(_get_available_cpus(), 8)))
+        fit_threads = n_threads if n_threads is not None else max(1, min(_get_available_cpus(), 8))
 
     n_case = len(case_ids)
-    print(f"Running FRASER on {len(cohort)} sample(s) ({n_case} case, "
-          f"{len(cohort) - n_case} background).\n"
-          f"  counting: {count_workers} process(es), fit: {fit_threads} thread(s)\n"
-          f"  Live log: {out_dir / 'fraser.log'}")
+    print(
+        f"Running FRASER on {len(cohort)} sample(s) ({n_case} case, "
+        f"{len(cohort) - n_case} background).\n"
+        f"  counting: {count_workers} process(es), fit: {fit_threads} thread(s)\n"
+        f"  Live log: {out_dir / 'fraser.log'}"
+    )
 
     # ---- stage 1: split reads, isolated per sample ----
     schedule = [count_workers]
@@ -1969,27 +2446,29 @@ def RunFRASER(rna_cohort, work_path, references, overwrite=False,
         schedule.append(max(1, schedule[-1] // 2))
 
     for workers in schedule:
-        failures = _rna.count_split_reads_parallel(anno, anno_path, shared_dir,
-                                                   analysis_name,
-                                                   max_workers=workers,
-                                                   keep_scaffolds=False)
+        failures = _rna.count_split_reads_parallel(
+            anno, anno_path, shared_dir, analysis_name, max_workers=workers, keep_scaffolds=False
+        )
         if not failures:
             break
         if workers > 1:
-            print(f"  {len(failures)} sample(s) failed at {workers} process(es); "
-                  f"retrying them at {max(1, workers // 2)}")
+            print(
+                f"  {len(failures)} sample(s) failed at {workers} process(es); "
+                f"retrying them at {max(1, workers // 2)}"
+            )
 
     if failures:
         failed = {s for s, _ in failures}
         failed_cases = sorted(failed & set(case_ids))
         if failed_cases:
             detail = "\n".join(f"  {s}: {d}" for s, d in failures)
-            raise RuntimeError(f"Split-read counting failed for case sample(s) "
-                               f"{failed_cases}, so they would have no RNA "
-                               f"evidence:\n{detail}\n"
-                               f"  Per-sample logs: {shared_dir / 'logs'}")
-        print(f"  dropping {len(failed)} control(s) that could not be counted: "
-              f"{sorted(failed)}")
+            raise RuntimeError(
+                f"Split-read counting failed for case sample(s) "
+                f"{failed_cases}, so they would have no RNA "
+                f"evidence:\n{detail}\n"
+                f"  Per-sample logs: {shared_dir / 'logs'}"
+            )
+        print(f"  dropping {len(failed)} control(s) that could not be counted: {sorted(failed)}")
         anno = anno.loc[~anno["sampleID"].isin(failed)].reset_index(drop=True)
         cohort = cohort.loc[~cohort["sampleID"].isin(failed)].reset_index(drop=True)
         anno.to_csv(anno_path, sep="\t", index=False)
@@ -2016,43 +2495,72 @@ def RunFRASER(rna_cohort, work_path, references, overwrite=False,
 
     while attempt < max_attempts:
         attempt += 1
-        before = _rna.count_cached_samples(shared_dir, analysis_dir,
-                                           analysis_name, counted_ids, case_ids)
+        before = _rna.count_cached_samples(
+            shared_dir, analysis_dir, analysis_name, counted_ids, case_ids
+        )
         # working_dir is the shared folder, out_dir this analysis's; the script
         # writes per-sample tables to dirname(out_dir)/<sampleID>.
-        cmd = ["Rscript", "--vanilla", str(r_script), str(anno_path),
-               str(gene_ranges), str(shared_dir), str(out_dir),
-               str(threads), analysis_name]
+        cmd = [
+            "Rscript",
+            "--vanilla",
+            str(r_script),
+            str(anno_path),
+            str(gene_ranges),
+            str(shared_dir),
+            str(out_dir),
+            str(threads),
+            analysis_name,
+        ]
         if attempt > 1:
-            print(f"\nAttempt {attempt}/{max_attempts} with {threads} thread(s) "
-                  f"({before}/{n_steps} sample-step(s) done)")
+            print(
+                f"\nAttempt {attempt}/{max_attempts} with {threads} thread(s) "
+                f"({before}/{n_steps} sample-step(s) done)"
+            )
 
-        rc, elapsed = _rna.invoke_r(cmd, log_path, shared_dir, analysis_dir,
-                                    analysis_name, counted_ids, case_ids,
-                                    append=(attempt > 1))
+        rc, elapsed = _rna.invoke_r(
+            cmd,
+            log_path,
+            shared_dir,
+            analysis_dir,
+            analysis_name,
+            counted_ids,
+            case_ids,
+            append=(attempt > 1),
+        )
         total_elapsed += elapsed
         if rc == 0:
             break
 
-        gained = _rna.count_cached_samples(shared_dir, analysis_dir, analysis_name, counted_ids, case_ids) - before
+        gained = (
+            _rna.count_cached_samples(
+                shared_dir, analysis_dir, analysis_name, counted_ids, case_ids
+            )
+            - before
+        )
         if gained > 0:
-            print(f"  attempt {attempt} failed after {elapsed/60:.1f} min but "
-                  f"completed {gained} more sample-phase(s); retrying at "
-                  f"{threads} thread(s)")
+            print(
+                f"  attempt {attempt} failed after {elapsed / 60:.1f} min but "
+                f"completed {gained} more sample-phase(s); retrying at "
+                f"{threads} thread(s)"
+            )
             continue
         if threads <= 1:
             break
         threads = max(1, threads // 2)
-        print(f"  attempt {attempt} failed after {elapsed/60:.1f} min with no new "
-              f"samples; dropping to {threads} thread(s)")
+        print(
+            f"  attempt {attempt} failed after {elapsed / 60:.1f} min with no new "
+            f"samples; dropping to {threads} thread(s)"
+        )
 
     if rc != 0:
         tail = "\n".join(log_path.read_text().splitlines()[-25:])
-        raise RuntimeError(f"FRASER failed after {attempt} attempt(s), "
-                           f"{total_elapsed/60:.1f} min total.\n"
-                           f"  Full log: {log_path}\n"
-                           f"  To reproduce by hand:\n    {' '.join(cmd)}\n\n"
-                           f"--- last lines of the log ---\n{tail}")
+        raise RuntimeError(
+            f"FRASER failed after {attempt} attempt(s), "
+            f"{total_elapsed / 60:.1f} min total.\n"
+            f"  Full log: {log_path}\n"
+            f"  To reproduce by hand:\n    {' '.join(cmd)}\n\n"
+            f"--- last lines of the log ---\n{tail}"
+        )
 
     # R writes one gzipped TSV per case so it never holds the whole cohort in
     # memory; converting to feather here keeps the R side free of an arrow
@@ -2069,19 +2577,29 @@ def RunFRASER(rna_cohort, work_path, references, overwrite=False,
         produced[sid] = out
 
     if not produced:
-        raise RuntimeError(f"FRASER exited cleanly but produced no junction "
-                           f"tables. See {log_path}.")
+        raise RuntimeError(
+            f"FRASER exited cleanly but produced no junction tables. See {log_path}."
+        )
 
     n_sig = max(0, sum(1 for _ in open(results_tsv)) - 1) if results_tsv.exists() else 0
-    print(f"\nFRASER finished in {total_elapsed/60:.1f} min.\n"
-          f"  {len(produced)} case sample(s) written under {analysis_dir}\n"
-          f"  {n_sig} significant event(s) at padj<=0.1, |deltaJaccard|>=0.1\n"
-          f"  cohort-level tables under {out_dir}")
+    print(
+        f"\nFRASER finished in {total_elapsed / 60:.1f} min.\n"
+        f"  {len(produced)} case sample(s) written under {analysis_dir}\n"
+        f"  {n_sig} significant event(s) at padj<=0.1, |deltaJaccard|>=0.1\n"
+        f"  cohort-level tables under {out_dir}"
+    )
     return _rna.attach_output_column(rna_cohort, "fraser_path", produced)
 
 
-def RunOutrider(rna_cohort, work_path, references, overwrite=False,
-                n_threads=None, fpkm_cutoff=1.0, analysis_name="my_work"):
+def RunOutrider(
+    rna_cohort,
+    work_path,
+    references,
+    overwrite=False,
+    n_threads=None,
+    fpkm_cutoff=1.0,
+    analysis_name="my_work",
+):
     """
     Run OUTRIDER across the RNA cohort, writing one table per case.
 
@@ -2126,15 +2644,26 @@ def RunOutrider(rna_cohort, work_path, references, overwrite=False,
     """
     if rna_cohort is None:
         print("RNA cohort is empty; skipping OUTRIDER.")
-        return pd.DataFrame(columns=["sampleID", "rna_path", "strand", "pairedEnd",
-                                     "SeqLevelStyle", "sample_type", "outrider_path"])
+        return pd.DataFrame(
+            columns=[
+                "sampleID",
+                "rna_path",
+                "strand",
+                "pairedEnd",
+                "SeqLevelStyle",
+                "sample_type",
+                "outrider_path",
+            ]
+        )
     if rna_cohort.empty:
         print("RNA cohort is empty; skipping OUTRIDER.")
         return _rna.attach_output_column(rna_cohort, "outrider_path", {})
 
     if shutil.which("Rscript") is None:
-        raise RuntimeError("Rscript was not found on PATH. Run "
-                           "Setup.CheckRequiredTools(need_rna=True) for instructions.")
+        raise RuntimeError(
+            "Rscript was not found on PATH. Run "
+            "Setup.CheckRequiredTools(need_rna=True) for instructions."
+        )
     r_script = _rna.rscript_path("run_outrider.R")
 
     root = Path(work_path) / "OutriderRes"
@@ -2152,9 +2681,11 @@ def RunOutrider(rna_cohort, work_path, references, overwrite=False,
     if unknown.any():
         bad_cases = cohort.loc[unknown & (cohort["sample_type"] == "case"), "sampleID"]
         if len(bad_cases) > 0:
-            raise RuntimeError(f"Library layout could not be determined for case "
-                               f"sample(s): {bad_cases.tolist()}\n"
-                               f"  Set 'strand' and 'pairedEnd' in the samplesheet.")
+            raise RuntimeError(
+                f"Library layout could not be determined for case "
+                f"sample(s): {bad_cases.tolist()}\n"
+                f"  Set 'strand' and 'pairedEnd' in the samplesheet."
+            )
         print(f"  dropping {int(unknown.sum())} control(s) with unknown layout")
         cohort = cohort.loc[~unknown].copy()
 
@@ -2163,20 +2694,24 @@ def RunOutrider(rna_cohort, work_path, references, overwrite=False,
         raise RuntimeError("No usable case sample; nothing to analyse.")
 
     if len(cohort) < 50:
-        print(f"  WARNING: only {len(cohort)} sample(s) in the cohort. DROP "
-              f"recommends at least 50 for both aberrant expression and "
-              f"splicing. Below that the latent dimension is capped by the "
-              f"sample count, so variation the model cannot absorb - tissue, "
-              f"batch, sex, RIN - stays in the residuals, and per-gene "
-              f"dispersion from few observations runs conservative.")
+        print(
+            f"  WARNING: only {len(cohort)} sample(s) in the cohort. DROP "
+            f"recommends at least 50 for both aberrant expression and "
+            f"splicing. Below that the latent dimension is capped by the "
+            f"sample count, so variation the model cannot absorb - tissue, "
+            f"batch, sex, RIN - stays in the residuals, and per-gene "
+            f"dispersion from few observations runs conservative."
+        )
 
     n_control = len(cohort) - len(case_ids)
     if n_control:
-        print(f"  NOTE: OUTRIDER assumes the {n_control} background sample(s) are "
-              f"independent of one another and of the cases. Relatives - trio "
-              f"parents especially - act as biological replicates and can mask "
-              f"the very effect being looked for, since the model learns the "
-              f"shared variant as normal.")
+        print(
+            f"  NOTE: OUTRIDER assumes the {n_control} background sample(s) are "
+            f"independent of one another and of the cases. Relatives - trio "
+            f"parents especially - act as biological replicates and can mask "
+            f"the very effect being looked for, since the model learns the "
+            f"shared variant as normal."
+        )
 
     # Compared before the early exit, not after: the fit is over the whole
     # cohort, so a membership change makes every stored table a description of
@@ -2188,27 +2723,29 @@ def RunOutrider(rna_cohort, work_path, references, overwrite=False,
     previous = json.loads(roster_file.read_text()) if roster_file.exists() else None
     membership_changed = previous is not None and previous != roster
     if membership_changed:
-        print(f"  cohort membership changed "
-              f"(+{len(set(roster) - set(previous))} / "
-              f"-{len(set(previous) - set(roster))}); refitting")
+        print(
+            f"  cohort membership changed "
+            f"(+{len(set(roster) - set(previous))} / "
+            f"-{len(set(previous) - set(roster))}); refitting"
+        )
 
     expected = [analysis_dir / sid / "expression.feather" for sid in case_ids]
-    if (case_ids and all(p.exists() for p in expected)
-            and not overwrite and not membership_changed):
-        print(f"OUTRIDER results already present for all {len(case_ids)} case(s).\n"
-              f"  Pass overwrite=True to re-run.")
-        return _rna.attach_output_column(rna_cohort, "outrider_path",
-                                         dict(zip(case_ids, expected)))
+    if case_ids and all(p.exists() for p in expected) and not overwrite and not membership_changed:
+        print(
+            f"OUTRIDER results already present for all {len(case_ids)} case(s).\n"
+            f"  Pass overwrite=True to re-run."
+        )
+        return _rna.attach_output_column(rna_cohort, "outrider_path", dict(zip(case_ids, expected)))
 
     anno = _rna.build_fraser_anno(cohort, with_seqlevelstyle=False)
     anno_path = out_dir / "sample_anno.tsv"
     anno.to_csv(anno_path, sep="\t", index=False)
     roster_file.write_text(json.dumps(roster, indent=2))
 
-    gene_ranges = _rna.write_gene_ranges(references.rarecollab.gencode_annot,
-                                             shared_dir / "gene_ranges.tsv")
-    saf_path, n_genes = _rna.write_gene_saf(gene_ranges,
-                                            shared_dir / "gene_annotation.saf")
+    gene_ranges = _rna.write_gene_ranges(
+        references.rarecollab.gencode_annot, shared_dir / "gene_ranges.tsv"
+    )
+    saf_path, n_genes = _rna.write_gene_saf(gene_ranges, shared_dir / "gene_annotation.saf")
     print(f"Annotation: {n_genes} gene(s) -> {saf_path.name}")
 
     shutil.copy2(r_script, out_dir / "run_outrider.R")
@@ -2221,21 +2758,25 @@ def RunOutrider(rna_cohort, work_path, references, overwrite=False,
     max_workers = max(1, min(len(anno), n_threads // 2)) if n_threads > 1 else 1
     threads_each = max(1, n_threads // max_workers)
 
-    print(f"Running OUTRIDER on {len(cohort)} sample(s) ({len(case_ids)} case, "
-          f"{n_control} background).\n  Live log: {out_dir / 'outrider.log'}")
+    print(
+        f"Running OUTRIDER on {len(cohort)} sample(s) ({len(case_ids)} case, "
+        f"{n_control} background).\n  Live log: {out_dir / 'outrider.log'}"
+    )
 
-    failures = _rna.count_expression_parallel(anno, anno_path, saf_path, cache_dir,
-                                              analysis_dir, max_workers, threads_each)
+    failures = _rna.count_expression_parallel(
+        anno, anno_path, saf_path, cache_dir, analysis_dir, max_workers, threads_each
+    )
     if failures:
         failed = {s for s, _ in failures}
         failed_cases = sorted(failed & set(case_ids))
         if failed_cases:
             detail = "\n".join(f"  {s}: {d}" for s, d in failures)
-            raise RuntimeError(f"Gene counting failed for case sample(s) "
-                               f"{failed_cases}:\n{detail}\n"
-                               f"  Per-sample logs: {shared_dir / 'logs'}")
-        print(f"  dropping {len(failed)} control(s) that could not be counted: "
-              f"{sorted(failed)}")
+            raise RuntimeError(
+                f"Gene counting failed for case sample(s) "
+                f"{failed_cases}:\n{detail}\n"
+                f"  Per-sample logs: {shared_dir / 'logs'}"
+            )
+        print(f"  dropping {len(failed)} control(s) that could not be counted: {sorted(failed)}")
         anno = anno.loc[~anno["sampleID"].isin(failed)].reset_index(drop=True)
         cohort = cohort.loc[~cohort["sampleID"].isin(failed)].reset_index(drop=True)
         anno.to_csv(anno_path, sep="\t", index=False)
@@ -2244,14 +2785,23 @@ def RunOutrider(rna_cohort, work_path, references, overwrite=False,
         roster_file.write_text(json.dumps(sorted(anno["sampleID"]), indent=2))
 
     log_path = out_dir / "outrider.log"
-    cmd = ["Rscript", "--vanilla", str(r_script), str(anno_path), str(cache_dir),
-           str(out_dir), str(n_threads), str(fpkm_cutoff)]
+    cmd = [
+        "Rscript",
+        "--vanilla",
+        str(r_script),
+        str(anno_path),
+        str(cache_dir),
+        str(out_dir),
+        str(n_threads),
+        str(fpkm_cutoff),
+    ]
     started = time.time()
     with open(log_path, "w") as log:
         log.write(" ".join(cmd) + "\n\n")
         log.flush()
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, bufsize=1, cwd=out_dir)
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, cwd=out_dir
+        )
         for line in proc.stdout:
             log.write(line)
             log.flush()
@@ -2262,11 +2812,13 @@ def RunOutrider(rna_cohort, work_path, references, overwrite=False,
 
     if proc.returncode != 0:
         tail = "\n".join(log_path.read_text().splitlines()[-25:])
-        raise RuntimeError(f"OUTRIDER failed after {elapsed/60:.1f} min "
-                           f"(exit {proc.returncode}).\n"
-                           f"  Full log: {log_path}\n"
-                           f"  To reproduce by hand:\n    {' '.join(cmd)}\n\n"
-                           f"--- last lines of the log ---\n{tail}")
+        raise RuntimeError(
+            f"OUTRIDER failed after {elapsed / 60:.1f} min "
+            f"(exit {proc.returncode}).\n"
+            f"  Full log: {log_path}\n"
+            f"  To reproduce by hand:\n    {' '.join(cmd)}\n\n"
+            f"--- last lines of the log ---\n{tail}"
+        )
 
     produced = {}
     for sid in case_ids:
@@ -2280,12 +2832,14 @@ def RunOutrider(rna_cohort, work_path, references, overwrite=False,
         produced[sid] = out
 
     if not produced:
-        raise RuntimeError(f"OUTRIDER exited cleanly but produced no tables. "
-                           f"See {log_path}.")
+        raise RuntimeError(f"OUTRIDER exited cleanly but produced no tables. See {log_path}.")
 
-    print(f"\nOUTRIDER finished in {elapsed/60:.1f} min.\n"
-          f"  {len(produced)} case sample(s) written under {analysis_dir}")
+    print(
+        f"\nOUTRIDER finished in {elapsed / 60:.1f} min.\n"
+        f"  {len(produced)} case sample(s) written under {analysis_dir}"
+    )
     return _rna.attach_output_column(rna_cohort, "outrider_path", produced)
+
 
 def CollectRNACases(*rna_tables):
     """
@@ -2324,18 +2878,22 @@ def CollectRNACases(*rna_tables):
             combined[column] = ""
     combined["vcf_path"] = combined["vcf_path"].fillna("").astype(str)
 
-    no_vcf = sorted(set(combined.loc[combined["vcf_path"].str.strip() == "",
-                                     "sampleID"]))
+    no_vcf = sorted(set(combined.loc[combined["vcf_path"].str.strip() == "", "sampleID"]))
     if no_vcf:
         print(f"  dropping {len(no_vcf)} case(s) with no vcf_path: {no_vcf}")
         combined = combined.loc[combined["vcf_path"].str.strip() != ""]
 
     combined = combined[keep].reset_index(drop=True)
-    conflicts = sorted(sid for sid, rows in combined.groupby("sampleID")
-                       if len(rows[["rna_path", "vcf_path"]].drop_duplicates()) > 1)
+    conflicts = sorted(
+        sid
+        for sid, rows in combined.groupby("sampleID")
+        if len(rows[["rna_path", "vcf_path"]].drop_duplicates()) > 1
+    )
     if conflicts:
-        print(f"  WARNING: {len(conflicts)} sampleID(s) appear with different "
-              f"files in different tables; the first occurrence wins: {conflicts}")
+        print(
+            f"  WARNING: {len(conflicts)} sampleID(s) appear with different "
+            f"files in different tables; the first occurrence wins: {conflicts}"
+        )
 
     deduped = combined.drop_duplicates("sampleID", keep="first").reset_index(drop=True)
     if len(deduped) < len(combined):
@@ -2344,9 +2902,21 @@ def CollectRNACases(*rna_tables):
     print(f"Collected {len(deduped)} case sample(s) for ASE.")
     return deduped
 
-def RunASE(rna_samples, work_path, fasta_references, overwrite=False,
-           max_workers=None, min_depth=10, max_depth=10000, min_mapq=10,
-           min_baseq=10, ratio_thr=0.10, fdr_alpha=0.05, timeout=None):
+
+def RunASE(
+    rna_samples,
+    work_path,
+    fasta_references,
+    overwrite=False,
+    max_workers=None,
+    min_depth=10,
+    max_depth=10000,
+    min_mapq=10,
+    min_baseq=10,
+    ratio_thr=0.10,
+    fdr_alpha=0.05,
+    timeout=None,
+):
     """
     Count reads per allele at each patient's heterozygous sites, and flag
     mono-allelic expression.
@@ -2392,17 +2962,27 @@ def RunASE(rna_samples, work_path, fasta_references, overwrite=False,
     """
     if rna_samples is None:
         print("No RNA samples given; skipping ASE.")
-        return pd.DataFrame(columns=["sampleID", "rna_path", "vcf_path", "strand",
-                                     "pairedEnd", "SeqLevelStyle", "sample_type",
-                                     "ase_path"])
+        return pd.DataFrame(
+            columns=[
+                "sampleID",
+                "rna_path",
+                "vcf_path",
+                "strand",
+                "pairedEnd",
+                "SeqLevelStyle",
+                "sample_type",
+                "ase_path",
+            ]
+        )
     if rna_samples.empty:
         print("No RNA samples given; skipping ASE.")
         return _rna.attach_output_column(rna_samples, "ase_path", {})
 
     for tool in ("gatk", "bcftools"):
         if shutil.which(tool) is None:
-            raise RuntimeError(f"{tool} was not found on PATH. Run "
-                               f"Setup.CheckRequiredTools() for instructions.")
+            raise RuntimeError(
+                f"{tool} was not found on PATH. Run Setup.CheckRequiredTools() for instructions."
+            )
     for path in (fasta_references.fasta, fasta_references.fasta_ucsc):
         if not Path(path).exists():
             raise RuntimeError(f"Reference FASTA missing: {path}")
@@ -2414,10 +2994,12 @@ def RunASE(rna_samples, work_path, fasta_references, overwrite=False,
     # own DNA, so a sample without one has nothing to measure. A table with no
     # sample_type column is already a case list - CollectRNACases returns one -
     # and every row of it is taken.
-    cases = (rna_samples.loc[rna_samples["sample_type"] == "case"].copy()
-             if "sample_type" in rna_samples.columns else rna_samples.copy())
-    has_vcf = ~(cases["vcf_path"].isna()
-                | (cases["vcf_path"].astype(str).str.strip() == ""))
+    cases = (
+        rna_samples.loc[rna_samples["sample_type"] == "case"].copy()
+        if "sample_type" in rna_samples.columns
+        else rna_samples.copy()
+    )
+    has_vcf = ~(cases["vcf_path"].isna() | (cases["vcf_path"].astype(str).str.strip() == ""))
     skipped = cases.loc[~has_vcf, "sampleID"].tolist()
     cases = cases.loc[has_vcf]
 
@@ -2433,23 +3015,43 @@ def RunASE(rna_samples, work_path, fasta_references, overwrite=False,
         # counting, which had to be sized against the largest BAM.
         max_workers = max(1, min(len(cases), _get_available_cpus() // 2, 8))
 
-    print(f"Running ASE on {len(cases)} case sample(s), {max_workers} process(es) "
-          f"at a time.\n  Per-sample logs: {out_root / '_cohort' / 'logs'}",
-          flush=True)
+    print(
+        f"Running ASE on {len(cases)} case sample(s), {max_workers} process(es) "
+        f"at a time.\n  Per-sample logs: {out_root / '_cohort' / 'logs'}",
+        flush=True,
+    )
 
     results, failures, notes, site_counts = {}, [], [], []
-    bar = tqdm(total=len(cases), unit="sample", desc="ASE", ascii=True,
-               bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]")
+    bar = tqdm(
+        total=len(cases),
+        unit="sample",
+        desc="ASE",
+        ascii=True,
+        bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]",
+    )
     stop = threading.Event()
-    threading.Thread(target=lambda: [bar.refresh() for _ in
-                                     iter(lambda: stop.wait(15), True)],
-                     daemon=True).start()
+    threading.Thread(
+        target=lambda: [bar.refresh() for _ in iter(lambda: stop.wait(15), True)], daemon=True
+    ).start()
     try:
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = [pool.submit(_rna.run_ase_one, row, out_root, fasta_references,
-                                   overwrite, min_depth, min_mapq, min_baseq,
-                                   ratio_thr, fdr_alpha, timeout, max_depth)
-                       for _, row in cases.iterrows()]
+            futures = [
+                pool.submit(
+                    _rna.run_ase_one,
+                    row,
+                    out_root,
+                    fasta_references,
+                    overwrite,
+                    min_depth,
+                    min_mapq,
+                    min_baseq,
+                    ratio_thr,
+                    fdr_alpha,
+                    timeout,
+                    max_depth,
+                )
+                for _, row in cases.iterrows()
+            ]
             for future in as_completed(futures):
                 sid, ok, detail, sample_notes, n_sites, n_mae = future.result()
                 notes.extend((sid, n) for n in sample_notes)
@@ -2470,21 +3072,27 @@ def RunASE(rna_samples, work_path, fasta_references, overwrite=False,
             print(f"  [{sid}] {note}")
     if failures:
         detail = "\n".join(f"  {s}: {d}" for s, d in failures)
-        print(f"\nWARNING: {len(failures)} case(s) produced no ASE result:\n"
-              f"{detail}\n  Those patients keep an empty ase_path; their other "
-              f"RNA evidence is unaffected.")
+        print(
+            f"\nWARNING: {len(failures)} case(s) produced no ASE result:\n"
+            f"{detail}\n  Those patients keep an empty ase_path; their other "
+            f"RNA evidence is unaffected."
+        )
     if not results:
-        raise RuntimeError(f"No sample produced an ASE result. See "
-                           f"{out_root / '_cohort' / 'logs'}.")
+        raise RuntimeError(
+            f"No sample produced an ASE result. See {out_root / '_cohort' / 'logs'}."
+        )
 
     sites = [n for n, _ in site_counts]
     maes = [m for _, m in site_counts]
-    print(f"\nASE finished. {len(results)} case sample(s) written under {out_root}\n"
-          f"  sites per sample: median {int(np.median(sites)):,} "
-          f"(range {min(sites):,}-{max(sites):,})\n"
-          f"  MAE flagged:      median {int(np.median(maes))} "
-          f"(range {min(maes)}-{max(maes)})")
+    print(
+        f"\nASE finished. {len(results)} case sample(s) written under {out_root}\n"
+        f"  sites per sample: median {int(np.median(sites)):,} "
+        f"(range {min(sites):,}-{max(sites):,})\n"
+        f"  MAE flagged:      median {int(np.median(maes))} "
+        f"(range {min(maes)}-{max(maes)})"
+    )
     return _rna.attach_output_column(rna_samples, "ase_path", results)
+
 
 def AttachASEPaths(rna_cohort, work_path):
     """
@@ -2516,21 +3124,32 @@ def AttachASEPaths(rna_cohort, work_path):
             found[sid] = path
 
     # Controls never have a result, so only cases count as missing.
-    wanted = (rna_cohort.loc[rna_cohort["sample_type"] == "case", "sampleID"]
-              if "sample_type" in rna_cohort.columns else rna_cohort["sampleID"])
+    wanted = (
+        rna_cohort.loc[rna_cohort["sample_type"] == "case", "sampleID"]
+        if "sample_type" in rna_cohort.columns
+        else rna_cohort["sampleID"]
+    )
     missing = sorted(set(wanted.astype(str)) - set(found))
 
     print(f"Attached {len(found)} ASE result(s) from {out_root}.")
     if missing:
-        print(f"  {len(missing)} case(s) have no result on disk: {missing}\n"
-              f"  They keep an empty ase_path; their other RNA evidence is "
-              f"unaffected.")
+        print(
+            f"  {len(missing)} case(s) have no result on disk: {missing}\n"
+            f"  They keep an empty ase_path; their other RNA evidence is "
+            f"unaffected."
+        )
 
     return _rna.attach_output_column(rna_cohort, "ase_path", found)
 
-def PrepareRNAEvidence(rna_cohort, samplesheet, work_path,
-                       analysis_name=_rna.DEFAULT_ANALYSIS,
-                       overwrite=False, max_workers=None):
+
+def PrepareRNAEvidence(
+    rna_cohort,
+    samplesheet,
+    work_path,
+    analysis_name=_rna.DEFAULT_ANALYSIS,
+    overwrite=False,
+    max_workers=None,
+):
     """
     Reshape one analysis's RNA outputs for DiagnosticEngine.
 
@@ -2581,9 +3200,10 @@ def PrepareRNAEvidence(rna_cohort, samplesheet, work_path,
         raise ValueError(f"analysis_name may not be one of {sorted(reserved)}")
 
     base = Path(work_path) / "Diagnostic_results" / "RNA_MoE"
-    roots = {kind: (base if kind == "ase"
-                    else _rna.analysis_subdir(base, analysis_name))
-             for kind in kinds}
+    roots = {
+        kind: (base if kind == "ase" else _rna.analysis_subdir(base, analysis_name))
+        for kind in kinds
+    }
 
     def _blank(reason):
         # Empty but correctly shaped: MergeRNAEvidence concatenates these, and
@@ -2605,30 +3225,45 @@ def PrepareRNAEvidence(rna_cohort, samplesheet, work_path,
 
     available = [k for k, (col, _, _) in kinds.items() if col in cases.columns]
     if not available:
-        return _blank("None of fraser_path / outrider_path / ase_path is present "
-                      "on the RNA cohort; nothing to prepare.")
+        return _blank(
+            "None of fraser_path / outrider_path / ase_path is present "
+            "on the RNA cohort; nothing to prepare."
+        )
 
-    print(f"Preparing RNA evidence for {len(cases)} case sample(s): "
-          f"{', '.join(available)}", flush=True)
+    print(
+        f"Preparing RNA evidence for {len(cases)} case sample(s): {', '.join(available)}",
+        flush=True,
+    )
 
     if max_workers is None:
         max_workers = max(1, min(len(cases), _get_available_cpus(), 8))
 
-    jobs = {str(row["sampleID"]): {kind: str(row.get(col, "") or "").strip()
-                                   for kind, (col, _, _) in kinds.items()
-                                   if kind in available}
-            for _, row in cases.iterrows()}
+    jobs = {
+        str(row["sampleID"]): {
+            kind: str(row.get(col, "") or "").strip()
+            for kind, (col, _, _) in kinds.items()
+            if kind in available
+        }
+        for _, row in cases.iterrows()
+    }
 
     written = {kind: {} for kind in kinds}
     absent = {kind: [] for kind in kinds}
     failures = []
 
-    bar = tqdm(total=len(jobs), unit="sample", desc="RNA evidence", ascii=True,
-               bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]")
+    bar = tqdm(
+        total=len(jobs),
+        unit="sample",
+        desc="RNA evidence",
+        ascii=True,
+        bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]",
+    )
     try:
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = [pool.submit(_rna.prepare_one, sid, sources, roots, overwrite)
-                       for sid, sources in jobs.items()]
+            futures = [
+                pool.submit(_rna.prepare_one, sid, sources, roots, overwrite)
+                for sid, sources in jobs.items()
+            ]
             for future in as_completed(futures):
                 sid, got, miss, error = future.result()
                 for kind, path in got.items():
@@ -2649,8 +3284,10 @@ def PrepareRNAEvidence(rna_cohort, samplesheet, work_path,
         note = f", {len(absent[kind])} without a result" if absent[kind] else ""
         print(f"  {subdir:<11} {len(written[kind])} sample(s){note}")
     if failures:
-        print(f"\nWARNING: {len(failures)} sample(s) could not be reshaped; their "
-              f"RNA evidence will be missing downstream.")
+        print(
+            f"\nWARNING: {len(failures)} sample(s) could not be reshaped; their "
+            f"RNA evidence will be missing downstream."
+        )
 
     # Only this analysis's cases come back, each stamped with the name it ran
     # under. Joined on sampleID rather than by position, so a patient absent
@@ -2664,11 +3301,13 @@ def PrepareRNAEvidence(rna_cohort, samplesheet, work_path,
 
     stray = sorted(wanted - set(out["sampleID"].astype(str)))
     if stray:
-        print(f"  NOTE: {len(stray)} RNA case(s) are not in the DNA samplesheet "
-              f"and were dropped: {', '.join(stray[:5])}"
-              + (" ..." if len(stray) > 5 else ""))
+        print(
+            f"  NOTE: {len(stray)} RNA case(s) are not in the DNA samplesheet "
+            f"and were dropped: {', '.join(stray[:5])}" + (" ..." if len(stray) > 5 else "")
+        )
     print(f"Prepared {len(out)} case row(s) under analysis_name={analysis_name!r}")
     return out
+
 
 def MergeRNAEvidence(samplesheet, *evidence, work_path=None):
     """
@@ -2699,22 +3338,24 @@ def MergeRNAEvidence(samplesheet, *evidence, work_path=None):
     for table in tables:
         covered |= set(table["sampleID"].astype(str))
 
-    rest = samplesheet.loc[
-        ~samplesheet["sampleID"].astype(str).isin(covered)].copy()
+    rest = samplesheet.loc[~samplesheet["sampleID"].astype(str).isin(covered)].copy()
     rest["analysis_name"] = _rna.DEFAULT_ANALYSIS
     for _, _, column in kinds.values():
         if column not in rest.columns:
             rest[column] = ""
 
-    out = (pd.concat([rest, *tables], ignore_index=True)
-             .sort_values(["sampleID", "analysis_name"])
-             .reset_index(drop=True))
+    out = (
+        pd.concat([rest, *tables], ignore_index=True)
+        .sort_values(["sampleID", "analysis_name"])
+        .reset_index(drop=True)
+    )
 
     extra = len(out) - out["sampleID"].nunique()
-    print(f"Merged samplesheet: {len(out)} row(s) for "
-          f"{out['sampleID'].nunique()} patient(s)"
-          + (f"; {extra} extra row(s) from patients in more than one analysis"
-             if extra else ""))
+    print(
+        f"Merged samplesheet: {len(out)} row(s) for "
+        f"{out['sampleID'].nunique()} patient(s)"
+        + (f"; {extra} extra row(s) from patients in more than one analysis" if extra else "")
+    )
 
     if work_path is not None:
         path = Path(work_path) / "samplesheet_with_paths.csv"

@@ -23,8 +23,8 @@ def getClinVarUsingMarrvelFlatFile(varObj, clinvarAlleleDf, clinvarGeneDf):
     clinvarCondition = ""
 
     # print('in function type clinavrDf:', type(clinvarAlleleDf) )
-    chromVal = int(varObj.chrom)
-    posVal = int(varObj.pos)
+    chromVal = int(varObj.chrom)  # noqa: F841
+    posVal = int(varObj.pos)  # noqa: F841
 
     """ # NOTE(CL): Old implementation
     #using inetger column not index
@@ -71,7 +71,7 @@ def getClinVarUsingMarrvelFlatFile(varObj, clinvarAlleleDf, clinvarGeneDf):
     try:
         vals = clinvarGeneDf.loc[geneSymbol]
         numRows = len(vals.index)
-    except:
+    except:  # noqa: E722
         numRows = 0
     # print('\tcheck gene numRows:', numRows)
     if numRows > 0:
@@ -136,4 +136,3 @@ def getHGMDUsingFlatFile(varObj, hgmdHPOScoreGeneSortedDf):
         hgmdVarHPOStrList,
     ]
     return retList
-

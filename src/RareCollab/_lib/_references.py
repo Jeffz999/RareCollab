@@ -15,6 +15,7 @@ class SingularityImages:
     vep: Path
     ollama: Path | None = None
 
+
 @dataclass(frozen=True)
 class PhrankReferences:
     dagfile: Path
@@ -53,17 +54,19 @@ class VepReferences:
     plugin_dbnsfp: Path
     index_files: list
 
+
 @dataclass(frozen=True)
 class RareCollabReferences:
     gencode_annot: Path
     gene_ranges: Path
     mane_transcript: Path
     moe_model: Path
-    clinvar_feather: Path  
+    clinvar_feather: Path
     omim_disease: Path
     hpo_lib: Path
     hpo_genes: Path
     clingen_dosage: Path
+
 
 @dataclass(frozen=True)
 class AimReferences:

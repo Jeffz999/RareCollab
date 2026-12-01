@@ -14,17 +14,18 @@ caches them in a module-level _WORKER_RESOURCES dict for reuse across
 all samples it processes.
 """
 
-import re
-import pronto
-import pyreadr
-import warnings
 import multiprocessing as mp
+import re
+import warnings
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
-from tqdm import tqdm
-from pathlib import Path
+import pronto
+import pyreadr
 from scipy.sparse import csr_matrix
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from tqdm import tqdm
 
 # ----------------------------------------------------------------------
 # Worker-local cache: each ProcessPoolExecutor worker process loads these
@@ -47,7 +48,9 @@ def _hpo_sim_worker_run(hpo_path, sample_id, work_dir, overwrite):
     """Worker entry point: dispatches to HPO_SIM with cached resources."""
     res = _WORKER_RESOURCES
     return HPO_SIM(
-        hpo_path, sample_id, work_dir,
+        hpo_path,
+        sample_id,
+        work_dir,
         res["references"],
         res["hpo_resources"],
         overwrite,
@@ -98,7 +101,7 @@ def _lin_similarity_matrix(query_terms, target_term_lists, hpo_resources):
 
         q_ic = ic_array[q_idx]
         denom = q_ic + ic_array
-        with np.errstate(divide='ignore', invalid='ignore'):
+        with np.errstate(divide="ignore", invalid="ignore"):
             lin_row = np.where(denom > 0, 2.0 * mica_ic / denom, 0.0)
         lin_matrix[row] = lin_row
 
@@ -147,9 +150,7 @@ def prepare_hpo_resources(references):
                 cols.append(term_id_to_idx[a])
 
     data = np.ones(len(rows), dtype=np.bool_)
-    ancestors_sparse = csr_matrix(
-        (data, (rows, cols)), shape=(n, n), dtype=np.bool_
-    )
+    ancestors_sparse = csr_matrix((data, (rows, cols)), shape=(n, n), dtype=np.bool_)
 
     descendant_counts = np.asarray(ancestors_sparse.sum(axis=0)).flatten()
     ic_array = np.zeros(n, dtype=np.float64)
@@ -167,6 +168,7 @@ def prepare_hpo_resources(references):
         "ancestors_sparse": ancestors_sparse,
     }
 
+
 def hpo_sim_outputs(sample_id, work_dir):
     """
     Where HPO_SIM's two outputs land for one sample: (hgmd_sim, omim_sim).
@@ -176,6 +178,7 @@ def hpo_sim_outputs(sample_id, work_dir):
     """
     sample_dir = Path(work_dir) / "features" / str(sample_id)
     return sample_dir / f"{sample_id}-cz", sample_dir / f"{sample_id}-dx"
+
 
 def HPO_SIM(hpo_path, sample_id, work_dir, references, hpo_resources, overwrite=True):
     """
@@ -187,9 +190,7 @@ def HPO_SIM(hpo_path, sample_id, work_dir, references, hpo_resources, overwrite=
     work_dir = Path(work_dir)
 
     if not hpo_path.exists():
-        raise FileNotFoundError(
-            f"HPO file not found for sample {sample_id}: {hpo_path}"
-        )
+        raise FileNotFoundError(f"HPO file not found for sample {sample_id}: {hpo_path}")
 
     output_cz, output_dx = hpo_sim_outputs(sample_id, work_dir)
     output_cz.parent.mkdir(parents=True, exist_ok=True)
@@ -251,9 +252,11 @@ def HPO_SIM(hpo_path, sample_id, work_dir, references, hpo_resources, overwrite=
         quotechar='"',
         on_bad_lines="skip",
     )
-    omim_hpo = omim_hpo[["OMIM_ID", "DiseaseName", "HPO_ID"]].rename(
-        columns={"DiseaseName": "Disease_Name", "HPO_ID": "HPO_ID"}
-    ).drop_duplicates()
+    omim_hpo = (
+        omim_hpo[["OMIM_ID", "DiseaseName", "HPO_ID"]]
+        .rename(columns={"DiseaseName": "Disease_Name", "HPO_ID": "HPO_ID"})
+        .drop_duplicates()
+    )
 
     grouped_omim = (
         omim_hpo.groupby(["OMIM_ID", "Disease_Name"], dropna=False)["HPO_ID"]
@@ -329,17 +332,15 @@ def run_hpo_sim_parallel(samplesheet, work_dir, references, max_workers, overwri
     for row in samplesheet.itertuples(index=True):
         cz, dx = hpo_sim_outputs(row.sampleID, work_dir)
         if not overwrite and cz.exists() and dx.exists():
-            hpo_results[row.Index] = {"hgmd_sim_path": str(cz),
-                                      "omim_sim_path": str(dx)}
+            hpo_results[row.Index] = {"hgmd_sim_path": str(cz), "omim_sim_path": str(dx)}
             continue
         pending.append(row)
-    
+
     if not pending:
         print(f"HPO SIM: all {len(hpo_results)} sample(s) already computed.")
         return hpo_results
     if hpo_results:
-        print(f"HPO SIM: {len(hpo_results)} sample(s) cached, "
-              f"{len(pending)} to compute.")
+        print(f"HPO SIM: {len(hpo_results)} sample(s) cached, {len(pending)} to compute.")
 
     with ProcessPoolExecutor(
         max_workers=min(max_workers, len(pending)),
@@ -355,12 +356,14 @@ def run_hpo_sim_parallel(samplesheet, work_dir, references, max_workers, overwri
                 work_dir,
                 overwrite,
             )
-            tasks.append({
-                "index": row.Index,
-                "sampleID": row.sampleID,
-                "hpo_path": row.hpo_path,
-                "future": future,
-            })
+            tasks.append(
+                {
+                    "index": row.Index,
+                    "sampleID": row.sampleID,
+                    "hpo_path": row.hpo_path,
+                    "future": future,
+                }
+            )
 
         with tqdm(total=len(tasks), desc="HPO SIM") as pbar:
             future_to_task = {task["future"]: task for task in tasks}

@@ -26,8 +26,7 @@ import pandas as pd
 # sits in <head>; the variant data that follows can run to megabytes.
 SUMMARY_READ_BYTES = 262_144
 
-_SUMMARY_RE = re.compile(
-    r'<script id="rc-summary" type="application/json">(.*?)</script>', re.S)
+_SUMMARY_RE = re.compile(r'<script id="rc-summary" type="application/json">(.*?)</script>', re.S)
 
 
 # ---------------------------------------------------------------------------
@@ -37,13 +36,34 @@ _SUMMARY_RE = re.compile(
 # (title, category tag or None, short label for the summary table,
 #  conclusion column, reasoning column, [(extra column, label), ...])
 EVIDENCE_MODULES = [
-    ("Database",      "DNA",       "Database",    "Database_Conclusion",      "Database_Reasoning",      [("Database_Zygosity", "Database zygosity")]),
-    ("In silico",     "DNA",       "In silico",   "Insilico_Conclusion",      "Insilico_Reasoning",      []),
-    ("Gene level",    "RNA",       "RNA gene",    "RNA_GeneLevel_Conclusion", "RNA_GeneLevel_Reasoning", [("RNA_GeneLevel_Event", "Event")]),
-    ("Variant level", "RNA",       "RNA variant", "RNA_VarLevel_Conclusion",  "RNA_VarLevel_Reasoning",  [("RNA_VarLevel_Event", "Event")]),
-    ("HPO",           "Phenotype", "HPO",         "HPO_Conclusion",           "HPO_Reasoning",           []),
-    ("OMIM",          "Phenotype", "OMIM",        "OMIM_Conclusion",          "OMIM_Reasoning",          []),
-    ("Literature",    "Phenotype", "Literature",  "Literature_Conclusion",    "Literature_Reasoning",    []),
+    (
+        "Database",
+        "DNA",
+        "Database",
+        "Database_Conclusion",
+        "Database_Reasoning",
+        [("Database_Zygosity", "Database zygosity")],
+    ),
+    ("In silico", "DNA", "In silico", "Insilico_Conclusion", "Insilico_Reasoning", []),
+    (
+        "Gene level",
+        "RNA",
+        "RNA gene",
+        "RNA_GeneLevel_Conclusion",
+        "RNA_GeneLevel_Reasoning",
+        [("RNA_GeneLevel_Event", "Event")],
+    ),
+    (
+        "Variant level",
+        "RNA",
+        "RNA variant",
+        "RNA_VarLevel_Conclusion",
+        "RNA_VarLevel_Reasoning",
+        [("RNA_VarLevel_Event", "Event")],
+    ),
+    ("HPO", "Phenotype", "HPO", "HPO_Conclusion", "HPO_Reasoning", []),
+    ("OMIM", "Phenotype", "OMIM", "OMIM_Conclusion", "OMIM_Reasoning", []),
+    ("Literature", "Phenotype", "Literature", "Literature_Conclusion", "Literature_Reasoning", []),
 ]
 
 # Key-value blocks, after "Variant information" and before the evidence.
@@ -51,94 +71,146 @@ EVIDENCE_MODULES = [
 # collapse_if_empty: start folded, titled "<name> - No information", when
 # every value is empty, zero, or one of the section's empty_values.
 DETAIL_SECTIONS = [
-    {"name": "Gene information", "collapse_if_empty": False, "columns": [
-        ("geneSymbol",           "Gene",    "text", None),
-        ("gnomadGenePLI",        "pLI",     "num",  "gnomAD probability of LoF intolerance"),
-        ("gnomadGeneOELof",      "LoF o/e", "num",  "gnomAD observed/expected LoF ratio"),
-        ("gnomadGeneOELofUpper", "LOEUF",   "num",  "Upper bound of the LoF o/e 90% CI; lower = more constrained"),
-    ]},
+    {
+        "name": "Gene information",
+        "collapse_if_empty": False,
+        "columns": [
+            ("geneSymbol", "Gene", "text", None),
+            ("gnomadGenePLI", "pLI", "num", "gnomAD probability of LoF intolerance"),
+            ("gnomadGeneOELof", "LoF o/e", "num", "gnomAD observed/expected LoF ratio"),
+            (
+                "gnomadGeneOELofUpper",
+                "LOEUF",
+                "num",
+                "Upper bound of the LoF o/e 90% CI; lower = more constrained",
+            ),
+        ],
+    },
     # Placed before RNA: who transmitted a variant is usually the first thing
     # asked of a candidate, and for a patient with no relatives the whole
     # block folds away rather than explaining itself at length.
-    {"name": "Family", "collapse_if_empty": True,
-     # Shown on the block's own heading: the reading this block supports,
-     # visible without opening it.
-     "badge": "trio_origin",
-     "empty_values": ["no_relatives", "not_annotated", "not_provided",
-                      "no_relatives_supplied",
-                      "no_trio_sheet_supplied_for_this_proband"],
-     "columns": [
-        # trio_origin is deliberately absent: it leads the Variant information
-        # block as "Transmission", and this block is what it was read from.
-        ("mother_state",    "Mother",          "text", "ref = called and does not carry; nc = not called; other = carries a different allele here"),
-        ("mother_GT",       "Mother genotype", "text", "Recoded against this variant: 0 reference, 1 this allele, x another allele"),
-        ("mother_DP",       "Mother depth",    "int",  None),
-        ("mother_AD",       "Mother ref,alt",  "text", None),
-        ("mother_affected", "Mother affected", "text", None),
-        ("father_state",    "Father",          "text", None),
-        ("father_GT",       "Father genotype", "text", None),
-        ("father_DP",       "Father depth",    "int",  None),
-        ("father_AD",       "Father ref,alt",  "text", None),
-        ("father_affected", "Father affected", "text", None),
-        ("sibling_sharing", "Siblings",        "sibs", "One per sibling supplied, with whether they carry this allele and whether they are affected"),
-        ("trio_note",       "Caveats",         "list", "Why this reading may be weaker than it looks"),
-    ]},
-    {"name": "RNA", "collapse_if_empty": True, "columns": [
-        ("Outrider_pValue",                    "OUTRIDER p",                 "num",  None),
-        ("Outrider_padjust",                   "OUTRIDER p adj",             "num",  None),
-        ("Outrider_zScore",                    "OUTRIDER z",                 "num",  None),
-        ("Outrider_l2f",                       "OUTRIDER log2FC",            "num",  None),
-        ("Outrider_rawcounts",                 "OUTRIDER raw counts",        "num",  None),
-        ("Outrider_RawZscore",                 "OUTRIDER raw z",             "num",  None),
-        ("Fraser_GenePvalue",                  "FRASER gene p",              "num",  None),
-        ("Fraser_junction_start",              "FRASER junction start",      "int",  None),
-        ("Fraser_junction_end",                "FRASER junction end",        "int",  None),
-        ("Fraser_pvaluesBetaBinomial_jaccard", "FRASER p (Jaccard)",         "num",  None),
-        ("Fraser_psi5",                        "FRASER psi5",                "num",  None),
-        ("Fraser_psi3",                        "FRASER psi3",                "num",  None),
-        ("Fraser_jaccard",                     "FRASER Jaccard",             "num",  None),
-        ("Fraser_delta_jaccard",               "FRASER delta Jaccard",       "num",  None),
-        ("Fraser_delta_psi5",                  "FRASER delta psi5",          "num",  None),
-        ("Fraser_delta_psi3",                  "FRASER delta psi3",          "num",  None),
-        ("Fraser_predictedMeans_jaccard",      "FRASER predicted mean",      "num",  None),
-        ("Fraser_rawCountsJnonsplit",          "FRASER non-split reads",     "num",  None),
-        ("Fraser_rawOtherCounts_psi5",         "FRASER other reads psi5",    "num",  None),
-        ("Fraser_rawOtherCounts_psi3",         "FRASER other reads psi3",    "num",  None),
-        ("Fraser_rawOtherCounts_jaccard",      "FRASER other reads Jaccard", "num",  None),
-        ("ASE_REF",                            "ASE ref",                    "text", None),
-        ("ASE_ALT",                            "ASE alt",                    "text", None),
-        ("ASE_REF_COUNT",                      "ASE ref count",              "int",  None),
-        ("ASE_ALT_COUNT",                      "ASE alt count",              "int",  None),
-        ("ASE_ALT_RATIO",                      "ASE alt ratio",              "num",  "Fraction of RNA reads supporting ALT; 0.5 = balanced"),
-        ("ASE_PVAL",                           "ASE p",                      "num",  None),
-        ("IS_MAE",                             "Monoallelic expression",     "int",  None),
-        ("ref_count_min",                      "Ref reads min",              "num",  None),
-        ("ref_count_mean",                     "Ref reads mean",             "num",  None),
-        ("ref_count_max",                      "Ref reads max",              "num",  None),
-        ("alt_count_min",                      "Alt reads min",              "num",  None),
-        ("alt_count_mean",                     "Alt reads mean",             "num",  None),
-        ("alt_count_max",                      "Alt reads max",              "num",  None),
-    ]},
+    {
+        "name": "Family",
+        "collapse_if_empty": True,
+        # Shown on the block's own heading: the reading this block supports,
+        # visible without opening it.
+        "badge": "trio_origin",
+        "empty_values": [
+            "no_relatives",
+            "not_annotated",
+            "not_provided",
+            "no_relatives_supplied",
+            "no_trio_sheet_supplied_for_this_proband",
+        ],
+        "columns": [
+            # trio_origin is deliberately absent: it leads the Variant information
+            # block as "Transmission", and this block is what it was read from.
+            (
+                "mother_state",
+                "Mother",
+                "text",
+                "ref = called and does not carry; nc = not called; other = carries a different allele here",
+            ),
+            (
+                "mother_GT",
+                "Mother genotype",
+                "text",
+                "Recoded against this variant: 0 reference, 1 this allele, x another allele",
+            ),
+            ("mother_DP", "Mother depth", "int", None),
+            ("mother_AD", "Mother ref,alt", "text", None),
+            ("mother_affected", "Mother affected", "text", None),
+            ("father_state", "Father", "text", None),
+            ("father_GT", "Father genotype", "text", None),
+            ("father_DP", "Father depth", "int", None),
+            ("father_AD", "Father ref,alt", "text", None),
+            ("father_affected", "Father affected", "text", None),
+            (
+                "sibling_sharing",
+                "Siblings",
+                "sibs",
+                "One per sibling supplied, with whether they carry this allele and whether they are affected",
+            ),
+            ("trio_note", "Caveats", "list", "Why this reading may be weaker than it looks"),
+        ],
+    },
+    {
+        "name": "RNA",
+        "collapse_if_empty": True,
+        "columns": [
+            ("Outrider_pValue", "OUTRIDER p", "num", None),
+            ("Outrider_padjust", "OUTRIDER p adj", "num", None),
+            ("Outrider_zScore", "OUTRIDER z", "num", None),
+            ("Outrider_l2f", "OUTRIDER log2FC", "num", None),
+            ("Outrider_rawcounts", "OUTRIDER raw counts", "num", None),
+            ("Outrider_RawZscore", "OUTRIDER raw z", "num", None),
+            ("Fraser_GenePvalue", "FRASER gene p", "num", None),
+            ("Fraser_junction_start", "FRASER junction start", "int", None),
+            ("Fraser_junction_end", "FRASER junction end", "int", None),
+            ("Fraser_pvaluesBetaBinomial_jaccard", "FRASER p (Jaccard)", "num", None),
+            ("Fraser_psi5", "FRASER psi5", "num", None),
+            ("Fraser_psi3", "FRASER psi3", "num", None),
+            ("Fraser_jaccard", "FRASER Jaccard", "num", None),
+            ("Fraser_delta_jaccard", "FRASER delta Jaccard", "num", None),
+            ("Fraser_delta_psi5", "FRASER delta psi5", "num", None),
+            ("Fraser_delta_psi3", "FRASER delta psi3", "num", None),
+            ("Fraser_predictedMeans_jaccard", "FRASER predicted mean", "num", None),
+            ("Fraser_rawCountsJnonsplit", "FRASER non-split reads", "num", None),
+            ("Fraser_rawOtherCounts_psi5", "FRASER other reads psi5", "num", None),
+            ("Fraser_rawOtherCounts_psi3", "FRASER other reads psi3", "num", None),
+            ("Fraser_rawOtherCounts_jaccard", "FRASER other reads Jaccard", "num", None),
+            ("ASE_REF", "ASE ref", "text", None),
+            ("ASE_ALT", "ASE alt", "text", None),
+            ("ASE_REF_COUNT", "ASE ref count", "int", None),
+            ("ASE_ALT_COUNT", "ASE alt count", "int", None),
+            (
+                "ASE_ALT_RATIO",
+                "ASE alt ratio",
+                "num",
+                "Fraction of RNA reads supporting ALT; 0.5 = balanced",
+            ),
+            ("ASE_PVAL", "ASE p", "num", None),
+            ("IS_MAE", "Monoallelic expression", "int", None),
+            ("ref_count_min", "Ref reads min", "num", None),
+            ("ref_count_mean", "Ref reads mean", "num", None),
+            ("ref_count_max", "Ref reads max", "num", None),
+            ("alt_count_min", "Alt reads min", "num", None),
+            ("alt_count_mean", "Alt reads mean", "num", None),
+            ("alt_count_max", "Alt reads max", "num", None),
+        ],
+    },
 ]
 
-HIDDEN_COLUMNS = []   # columns to drop from the blocks above
+HIDDEN_COLUMNS = []  # columns to drop from the blocks above
 
 
 def column_layout():
     """The layout handed to the page."""
     return {
         "sections": [
-            {"name": s["name"],
-             "collapse_if_empty": s["collapse_if_empty"],
-             "empty_values": s.get("empty_values", []),
-             "badge": s.get("badge"),
-             "columns": [{"key": k, "label": l, "kind": kind, "tip": tip}
-                         for k, l, kind, tip in s["columns"]]}
-            for s in DETAIL_SECTIONS],
+            {
+                "name": s["name"],
+                "collapse_if_empty": s["collapse_if_empty"],
+                "empty_values": s.get("empty_values", []),
+                "badge": s.get("badge"),
+                "columns": [
+                    {"key": k, "label": l, "kind": kind, "tip": tip}
+                    for k, l, kind, tip in s["columns"]  # noqa: E741
+                ],
+            }
+            for s in DETAIL_SECTIONS
+        ],
         "evidence": [
-            {"name": n, "category": cat, "short": short, "conclusion": c,
-             "reasoning": r, "extra": [{"key": k, "label": l} for k, l in ex]}
-            for n, cat, short, c, r, ex in EVIDENCE_MODULES],
+            {
+                "name": n,
+                "category": cat,
+                "short": short,
+                "conclusion": c,
+                "reasoning": r,
+                "extra": [{"key": k, "label": l} for k, l in ex],  # noqa: E741
+            }
+            for n, cat, short, c, r, ex in EVIDENCE_MODULES
+        ],
         "hidden": HIDDEN_COLUMNS,
     }
 
@@ -189,8 +261,9 @@ def _embed_json(obj):
     '</' must not appear literally: the browser ends the script element at the
     first one, whatever it is nested inside.
     """
-    return json.dumps(obj, ensure_ascii=False, allow_nan=False,
-                      separators=(",", ":")).replace("</", "<\\/")
+    return json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")).replace(
+        "</", "<\\/"
+    )
 
 
 def _py(v):
@@ -200,7 +273,7 @@ def _py(v):
     try:
         if pd.isna(v):
             return None
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         pass
     return v.item() if hasattr(v, "item") else v
 
@@ -213,8 +286,9 @@ def _short_hgvs(v):
 # ---------------------------------------------------------------------------
 # Render
 # ---------------------------------------------------------------------------
-def render_report(csv_path, html_path, sample_id, patient=None,
-                  analysis_name="", index_href="index.html"):
+def render_report(
+    csv_path, html_path, sample_id, patient=None, analysis_name="", index_href="index.html"
+):
     """
     Write one report, and return the summary also embedded in its head.
 
@@ -240,11 +314,13 @@ def render_report(csv_path, html_path, sample_id, patient=None,
     def col(name, i=0):
         return _py(df[name].iloc[i]) if name in df.columns and len(df) > i else None
 
-    ranks = (df["PairWiseEntityRank"] if "PairWiseEntityRank" in df.columns
-             else pd.Series(np.arange(1, len(df) + 1)))
+    ranks = (
+        df["PairWiseEntityRank"]
+        if "PairWiseEntityRank" in df.columns
+        else pd.Series(np.arange(1, len(df) + 1))
+    )
     best_rank = {}
-    for gene, r, i in zip(df.get("geneSymbol", pd.Series(dtype=object)),
-                          ranks, range(len(df))):
+    for gene, r, i in zip(df.get("geneSymbol", pd.Series(dtype=object)), ranks, range(len(df))):
         if pd.isna(gene):
             continue
         r = int(r) if not pd.isna(r) else i + 1
@@ -253,43 +329,49 @@ def render_report(csv_path, html_path, sample_id, patient=None,
     chrom, pos, zyg = col("Chromosome"), col("Pos"), col("zyg")
     trio = col("trio_origin")
     summary = {
-        "sample_id":     sample_id,
+        "sample_id": sample_id,
         "analysis_name": analysis_name,
-        "file":          html_path.name,
-        "sex":           patient["sex"],
-        "n_hpo":         len(patient["hpo_terms"]),
-        "hpo_terms":     patient["hpo_terms"],
-        "n_variants":    int(len(df)),
-        "top_gene":      col("geneSymbol"),
-        "top_location":  f"{chrom}:{int(pos)}" if chrom is not None and pos is not None else None,
-        "top_change":    _short_hgvs(col("HGVSp")) or _short_hgvs(col("HGVSc")),
-        "top_zyg":       {0: "Unknown", 1: "Heterozygous", 2: "Homozygous"}.get(int(zyg)) if zyg is not None else None,
+        "file": html_path.name,
+        "sex": patient["sex"],
+        "n_hpo": len(patient["hpo_terms"]),
+        "hpo_terms": patient["hpo_terms"],
+        "n_variants": int(len(df)),
+        "top_gene": col("geneSymbol"),
+        "top_location": f"{chrom}:{int(pos)}" if chrom is not None and pos is not None else None,
+        "top_change": _short_hgvs(col("HGVSp")) or _short_hgvs(col("HGVSc")),
+        "top_zyg": {0: "Unknown", 1: "Heterozygous", 2: "Homozygous"}.get(int(zyg))
+        if zyg is not None
+        else None,
         # Left out when it carries no reading, so the index shows a
         # transmission badge only where one was actually determined.
-        "top_trio":      trio if trio not in (None, "", "no_relatives",
-                                              "not_annotated", "unresolved",
-                                              "proband_uncalled") else None,
-        "top_evidence":  [[short, col(concl)]
-                          for _, _, short, concl, _, _ in EVIDENCE_MODULES
-                          if concl in df.columns and col(concl) is not None],
-        "genes":         sorted(best_rank.items(), key=lambda x: x[1]),
+        "top_trio": trio
+        if trio not in (None, "", "no_relatives", "not_annotated", "unresolved", "proband_uncalled")
+        else None,
+        "top_evidence": [
+            [short, col(concl)]
+            for _, _, short, concl, _, _ in EVIDENCE_MODULES
+            if concl in df.columns and col(concl) is not None
+        ],
+        "genes": sorted(best_rank.items(), key=lambda x: x[1]),
     }
 
     payload = {
-        "sample_id":   sample_id,
-        "generated":   datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "sample_id": sample_id,
+        "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "source_name": f"{csv_path.parent.name}/{csv_path.name}",
-        "index_href":  index_href,
-        "patient":     patient,
-        "columns":     table["columns"],
-        "data":        table["data"],
-        "layout":      column_layout(),
+        "index_href": index_href,
+        "patient": patient,
+        "columns": table["columns"],
+        "data": table["data"],
+        "layout": column_layout(),
     }
 
-    page = (load_template("report.html")
-            .replace("__TITLE__", html.escape(f"{sample_id} | RareCollab report"))
-            .replace("__SUMMARY__", _embed_json(summary))
-            .replace("__DATA__", _embed_json(payload)))
+    page = (
+        load_template("report.html")
+        .replace("__TITLE__", html.escape(f"{sample_id} | RareCollab report"))
+        .replace("__SUMMARY__", _embed_json(summary))
+        .replace("__DATA__", _embed_json(payload))
+    )
     html_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.write_text(page, encoding="utf-8")
     return summary
@@ -303,7 +385,7 @@ def read_summary(html_path):
     megabytes and holds nothing the index needs.
     """
     try:
-        with open(html_path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(html_path, encoding="utf-8", errors="replace") as fh:
             head = fh.read(SUMMARY_READ_BYTES)
     except OSError:
         return None
@@ -320,12 +402,14 @@ def render_index(summaries, html_path, title="RareCollab reports"):
     """Write the page that links to every report in the same folder."""
     html_path = Path(html_path)
     payload = {
-        "title":     title,
+        "title": title,
         "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "samples":   summaries,
+        "samples": summaries,
     }
-    page = (load_template("index.html")
-            .replace("__TITLE__", html.escape(title))
-            .replace("__DATA__", _embed_json(payload)))
+    page = (
+        load_template("index.html")
+        .replace("__TITLE__", html.escape(title))
+        .replace("__DATA__", _embed_json(payload))
+    )
     html_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.write_text(page, encoding="utf-8")

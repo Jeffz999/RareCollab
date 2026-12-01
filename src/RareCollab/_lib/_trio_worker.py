@@ -8,9 +8,8 @@ failure modes: a genotype read wrong is a bug, while a genotype read right
 and interpreted against the wrong inheritance model is a judgement call.
 """
 
-import bisect
-import pysam
 import pandas as pd
+import pysam
 
 # Symbolic ALT alleles that mark a gVCF reference block.
 GVCF_REF_ALTS = {"<NON_REF>", "<*>", "."}
@@ -43,7 +42,7 @@ def assert_build(header_lines, ref_ver, vcf_path):
     for line in header_lines:
         if not line.startswith("##contig="):
             continue
-        body = line[len("##contig=<"):].rstrip(">")
+        body = line[len("##contig=<") :].rstrip(">")
         parts = dict(p.split("=", 1) for p in body.split(",") if "=" in p)
         name = parts.get("ID", "")
         bare = name[3:] if name.lower().startswith("chr") else name
@@ -56,8 +55,10 @@ def assert_build(header_lines, ref_ver, vcf_path):
                 f"{vcf_path} looks like a different genome build: contig "
                 f"{name} is {got:,} bp, but {ref_ver} has {want:,}. "
                 f"Trio analysis needs every VCF on the build given by "
-                f"ref_ver.")
+                f"ref_ver."
+            )
         return
+
 
 # ---------------------------------------------------------------------------
 # Coordinates
@@ -126,7 +127,7 @@ def sample_fields(fmt, sample):
 def to_int(x):
     try:
         return int(x)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -176,7 +177,9 @@ _SOURCE_RANK = {"uncovered": 0, "refblock": 1, "overlap": 2, "match": 3}
 
 
 def _best(prev, new):
-    return new if prev is None or _SOURCE_RANK[new["source"]] > _SOURCE_RANK[prev["source"]] else prev
+    return (
+        new if prev is None or _SOURCE_RANK[new["source"]] > _SOURCE_RANK[prev["source"]] else prev
+    )
 
 
 def scan_relative(vcf_path, var_ids, ref_ver=None, min_dp=10, sample_name=None):
@@ -222,8 +225,7 @@ def scan_relative(vcf_path, var_ids, ref_ver=None, min_dp=10, sample_name=None):
         col = 9 + samples.index(sample_name)
     else:
         if len(samples) > 1:
-            print(f"  WARNING: {vcf_path} holds {len(samples)} samples; "
-                  f"reading {samples[0]}")
+            print(f"  WARNING: {vcf_path} holds {len(samples)} samples; reading {samples[0]}")
         col = 9
 
     out = {}
@@ -233,9 +235,15 @@ def scan_relative(vcf_path, var_ids, ref_ver=None, min_dp=10, sample_name=None):
         if contig is None:
             # Not a silent miss: an unmapped chromosome would otherwise read
             # as "this relative does not carry it" for every variant on it.
-            out[var_id] = {"GT": "", "state": "nc", "DP": None, "AD": "",
-                           "filter": "", "source": "no_contig",
-                           "nearby_indel": False}
+            out[var_id] = {
+                "GT": "",
+                "state": "nc",
+                "DP": None,
+                "AD": "",
+                "filter": "",
+                "source": "no_contig",
+                "nearby_indel": False,
+            }
             continue
 
         v_end = v_pos + len(v_ref) - 1
@@ -265,10 +273,16 @@ def scan_relative(vcf_path, var_ids, ref_ver=None, min_dp=10, sample_name=None):
                 if dp is None:
                     dp = to_int(d.get("DP"))
                 covered = dp is not None and dp >= min_dp
-                best = _best(best, {
-                    "GT": recode_gt(d.get("GT", "./."), None),
-                    "DP": dp, "AD": "", "filter": r_filter,
-                    "source": "refblock" if covered else "uncovered"})
+                best = _best(
+                    best,
+                    {
+                        "GT": recode_gt(d.get("GT", "./."), None),
+                        "DP": dp,
+                        "AD": "",
+                        "filter": r_filter,
+                        "source": "refblock" if covered else "uncovered",
+                    },
+                )
                 continue
 
             # A gVCF variant record carries the symbolic allele alongside the
@@ -280,19 +294,28 @@ def scan_relative(vcf_path, var_ids, ref_ver=None, min_dp=10, sample_name=None):
                     continue
                 trimmed[k] = trim_alleles(r_pos, r_ref, a)
 
-            match_k = next((k for k, t in trimmed.items()
-                            if t == (v_pos, v_ref, v_alt)), None)
+            match_k = next((k for k, t in trimmed.items() if t == (v_pos, v_ref, v_alt)), None)
             dp = to_int(d.get("DP"))
-            ad = ([to_int(x) for x in d["AD"].split(",")]
-                  if d.get("AD", ".") not in (".", "") else None)
+            ad = (
+                [to_int(x) for x in d["AD"].split(",")]
+                if d.get("AD", ".") not in (".", "")
+                else None
+            )
 
             if match_k is not None:
                 ad_str = ""
                 if ad and len(ad) > match_k and ad[0] is not None and ad[match_k] is not None:
                     ad_str = f"{ad[0]},{ad[match_k]}"
-                best = _best(best, {
-                    "GT": recode_gt(d.get("GT", "./."), match_k),
-                    "DP": dp, "AD": ad_str, "filter": r_filter, "source": "match"})
+                best = _best(
+                    best,
+                    {
+                        "GT": recode_gt(d.get("GT", "./."), match_k),
+                        "DP": dp,
+                        "AD": ad_str,
+                        "filter": r_filter,
+                        "source": "match",
+                    },
+                )
                 continue
 
             if r_pos <= v_pos <= r_pos + len(r_ref) - 1:
@@ -302,20 +325,27 @@ def scan_relative(vcf_path, var_ids, ref_ver=None, min_dp=10, sample_name=None):
                 # evidence is the same claim, and min_dp exists so that a
                 # thin one does not read as proof of non-carriage.
                 covered = dp is not None and dp >= min_dp
-                best = _best(best, {
-                    "GT": recode_gt(d.get("GT", "./."), None),
-                    "DP": dp, "AD": "", "filter": r_filter,
-                    "source": "overlap" if covered else "uncovered"})
-
+                best = _best(
+                    best,
+                    {
+                        "GT": recode_gt(d.get("GT", "./."), None),
+                        "DP": dp,
+                        "AD": "",
+                        "filter": r_filter,
+                        "source": "overlap" if covered else "uncovered",
+                    },
+                )
 
             r_end = r_pos + len(r_ref) - 1
-            if (r_pos <= v_end and v_pos <= r_end
-                    and any(len(r) != len(a) for _, r, a in trimmed.values())):
+            if (
+                r_pos <= v_end
+                and v_pos <= r_end
+                and any(len(r) != len(a) for _, r, a in trimmed.values())
+            ):
                 overlapping_indel = True
 
         if best is None:
-            best = {"GT": "", "DP": None, "AD": "", "filter": "",
-                    "source": "uncovered"}
+            best = {"GT": "", "DP": None, "AD": "", "filter": "", "source": "uncovered"}
 
         best["state"] = gt_state(best["GT"]) if best["source"] != "uncovered" else "nc"
         # Only meaningful when the relative did not simply carry the variant.
@@ -324,6 +354,7 @@ def scan_relative(vcf_path, var_ids, ref_ver=None, min_dp=10, sample_name=None):
 
     tbx.close()
     return out
+
 
 # ---------------------------------------------------------------------------
 # Interpretation
@@ -348,7 +379,7 @@ def inheritance_context(var_chrom, pos, proband_sex, ref_ver):
     weak evidence - it is no evidence, and reading "father does not carry"
     as a step towards de novo would be wrong rather than merely uncertain.
     """
-    if var_chrom == "24":                      # Y
+    if var_chrom == "24":  # Y
         if proband_sex == "female":
             return "y_female"
         return "y_male" if proband_sex == "male" else "unknown_sex"
@@ -356,7 +387,7 @@ def inheritance_context(var_chrom, pos, proband_sex, ref_ver):
         if proband_sex == "male":
             return "x_male"
         if proband_sex == "female":
-            return "autosomal"                 # daughters are diploid on X
+            return "autosomal"  # daughters are diploid on X
         return "unknown_sex"
     return "autosomal"
 
@@ -432,8 +463,8 @@ def _evidence_notes(role, rec, provided, min_dp):
         notes.append(f"{role}_indel_spans_site")
     return notes
 
-def annotate_proband(var_ids, zyg_by_var, proband_sex, relatives,
-                     ref_ver, min_dp=10):
+
+def annotate_proband(var_ids, zyg_by_var, proband_sex, relatives, ref_ver, min_dp=10):
     """
     Annotate one proband's candidates with what their relatives carried.
 
@@ -457,10 +488,8 @@ def annotate_proband(var_ids, zyg_by_var, proband_sex, relatives,
     """
     scans, meta = {}, {}
     for r in relatives.itertuples(index=False):
-        scans[r.sampleID] = scan_relative(
-            r.vcf_path, var_ids, ref_ver=ref_ver, min_dp=min_dp)
-        meta[r.sampleID] = {"relation": r.relation, "affected": r.affected,
-                            "sex": r.sex}
+        scans[r.sampleID] = scan_relative(r.vcf_path, var_ids, ref_ver=ref_ver, min_dp=min_dp)
+        meta[r.sampleID] = {"relation": r.relation, "affected": r.affected, "sex": r.sex}
 
     parent_of = {}
     for sid, m in meta.items():
@@ -468,8 +497,15 @@ def annotate_proband(var_ids, zyg_by_var, proband_sex, relatives,
             parent_of[m["relation"]] = sid
     sibling_ids = [s for s, m in meta.items() if m["relation"] == "sibling"]
 
-    blank = {"GT": "", "state": "nc", "DP": None, "AD": "", "filter": "",
-             "source": "uncovered", "indel_overlap": False}
+    blank = {
+        "GT": "",
+        "state": "nc",
+        "DP": None,
+        "AD": "",
+        "filter": "",
+        "source": "uncovered",
+        "indel_overlap": False,
+    }
 
     rows, origins, coords = [], {}, {}
     for v in var_ids:
@@ -487,8 +523,7 @@ def annotate_proband(var_ids, zyg_by_var, proband_sex, relatives,
 
         zyg = zyg_by_var.get(v)
         zyg = int(zyg) if zyg is not None and not pd.isna(zyg) else 0
-        origin = origin_label(zyg, context, got["mother"]["state"],
-                              got["father"]["state"])
+        origin = origin_label(zyg, context, got["mother"]["state"], got["father"]["state"])
         origins[v] = origin
 
         if is_low_complexity_indel(v_ref, v_alt):
@@ -513,9 +548,12 @@ def annotate_proband(var_ids, zyg_by_var, proband_sex, relatives,
                 carried = "unknown"
             shares.append(f"{sid}|{carried}|{meta[sid]['affected']}")
 
-        row = {"varId": v, "trio_origin": origin,
-               "sibling_sharing": ";".join(shares),
-               "_notes": notes}
+        row = {
+            "varId": v,
+            "trio_origin": origin,
+            "sibling_sharing": ";".join(shares),
+            "_notes": notes,
+        }
         for role in ("mother", "father"):
             rec = got[role]
             sid = parent_of.get(role)
@@ -525,18 +563,16 @@ def annotate_proband(var_ids, zyg_by_var, proband_sex, relatives,
             row[f"{role}_AD"] = rec["AD"]
             # Carried through because an inherited dominant variant is only a
             # contradiction when the parent who passed it on is unaffected.
-            row[f"{role}_affected"] = (meta[sid]["affected"] if sid
-                                       else "not_provided")
+            row[f"{role}_affected"] = meta[sid]["affected"] if sid else "not_provided"
         rows.append(row)
 
     # Clustering, once every origin is known. Two apparent de novo variants
     # within CLUSTER_BP are far more likely to be one event written twice
     # than two events, so each names the other and the reader decides.
-    dn = sorted((coords[v][0], coords[v][1], v) for v in var_ids
-                if origins[v].endswith("de_novo"))
+    dn = sorted((coords[v][0], coords[v][1], v) for v in var_ids if origins[v].endswith("de_novo"))
     clustered = {}
     for i, (c1, p1, v1) in enumerate(dn):
-        for c2, p2, v2 in dn[i + 1:]:
+        for c2, p2, v2 in dn[i + 1 :]:
             if c1 != c2 or p2 - p1 > CLUSTER_BP:
                 break
             clustered.setdefault(v1, []).append(v2)
@@ -548,6 +584,7 @@ def annotate_proband(var_ids, zyg_by_var, proband_sex, relatives,
         row["trio_note"] = ";".join(row.pop("_notes"))
 
     return pd.DataFrame(rows)
+
 
 def is_low_complexity_indel(ref, alt, min_len=4, max_unit=3):
     """
@@ -571,6 +608,6 @@ def is_low_complexity_indel(ref, alt, min_len=4, max_unit=3):
         return False
     for unit in range(1, max_unit + 1):
         motif = body[:unit]
-        if (motif * (len(body) // unit + 1))[:len(body)] == body:
+        if (motif * (len(body) // unit + 1))[: len(body)] == body:
             return True
     return False

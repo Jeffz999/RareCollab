@@ -25,12 +25,11 @@ from scipy.stats import binomtest
 from tqdm import tqdm
 
 from ._cpu import get_available_cpus
-from ._analysis import DEFAULT_ANALYSIS, analysis_subdir, row_analysis
-
 
 # ---------------------------------------------------------------------------
 # Bundled resources and small shared vocabularies
 # ---------------------------------------------------------------------------
+
 
 def rscript_path(name):
     """
@@ -81,13 +80,15 @@ def build_fraser_anno(cohort, with_seqlevelstyle):
     strand_map = {"unstranded": 0, "forward": 1, "reverse": 2}
     paired_map = {"yes": "TRUE", "no": "FALSE"}
 
-    anno = pd.DataFrame({
-        "sampleID": cohort["sampleID"].astype(str),
-        "bamFile": cohort["rna_path"].astype(str),
-        "pairedEnd": cohort["pairedEnd"].map(paired_map),
-        "strand": cohort["strand"].map(strand_map).astype(int),
-        "isCase": (cohort["sample_type"] == "case").map({True: "TRUE", False: "FALSE"}),
-    })
+    anno = pd.DataFrame(
+        {
+            "sampleID": cohort["sampleID"].astype(str),
+            "bamFile": cohort["rna_path"].astype(str),
+            "pairedEnd": cohort["pairedEnd"].map(paired_map),
+            "strand": cohort["strand"].map(strand_map).astype(int),
+            "isCase": (cohort["sample_type"] == "case").map({True: "TRUE", False: "FALSE"}),
+        }
+    )
     if with_seqlevelstyle:
         # This column is what lets FRASER reconcile 'chr1' with '1' (see
         # checkSeqLevelStyle in its helper-functions.R); without it the styles
@@ -121,14 +122,16 @@ def attach_output_column(rna_cohort, column, paths):
     fail on different samples.
     """
     out = rna_cohort.copy()
-    out[column] = out["sampleID"].astype(str).map(
-        {str(k): str(v) for k, v in paths.items()}).fillna("")
+    out[column] = (
+        out["sampleID"].astype(str).map({str(k): str(v) for k, v in paths.items()}).fillna("")
+    )
     return out
 
 
 def run_cmd(cmd, timeout=None):
     """Run a command and return CompletedProcess; never raises on non-zero."""
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
 
 def run_cmd_streamed(cmd, log, timeout=None):
     """
@@ -153,8 +156,9 @@ def run_cmd_streamed(cmd, log, timeout=None):
     log.flush()
 
     prefix = ["stdbuf", "-oL", "-eL"] if shutil.which("stdbuf") else []
-    proc = subprocess.Popen(prefix + cmd, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, bufsize=1)
+    proc = subprocess.Popen(
+        prefix + cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+    )
 
     timed_out = threading.Event()
 
@@ -183,6 +187,7 @@ def run_cmd_streamed(cmd, log, timeout=None):
         raise subprocess.TimeoutExpired(cmd, timeout)
     return subprocess.CompletedProcess(cmd, proc.returncode, "".join(collected), "")
 
+
 def subprocess_detail(result):
     """
     Turn a failed CompletedProcess into one honest line.
@@ -196,14 +201,14 @@ def subprocess_detail(result):
         sig = -result.returncode
         detail = f"killed by signal {sig}"
         return detail + (" (SIGKILL - almost certainly out of memory)" if sig == 9 else "")
-    lines = [l for l in (result.stderr or "").splitlines()
-             if "Error" in l or "cannot" in l]
+    lines = [l for l in (result.stderr or "").splitlines() if "Error" in l or "cannot" in l]  # noqa: E741
     return lines[-1] if lines else f"exit {result.returncode}; see the log"
 
 
 # ---------------------------------------------------------------------------
 # ProcessBAM: indexing and library-layout detection
 # ---------------------------------------------------------------------------
+
 
 def recommend_bam_parallelism(n_bam, max_workers=None, threads_per_sample=None):
     """
@@ -223,6 +228,7 @@ def recommend_bam_parallelism(n_bam, max_workers=None, threads_per_sample=None):
         threads_per_sample = max(1, min(4, total // max(1, max_workers)))
     return max_workers, threads_per_sample
 
+
 def memory_safe_workers(bam_paths, cap=8):
     """
     How many split-counting processes this machine can hold at once.
@@ -241,12 +247,12 @@ def memory_safe_workers(bam_paths, cap=8):
             for line in fh:
                 if line.startswith("MemAvailable:"):
                     avail = int(line.split()[1]) * 1024
-                    workers = max(1, min(workers,
-                                         int(avail * 0.7 // (largest * 2.5))))
+                    workers = max(1, min(workers, int(avail * 0.7 // (largest * 2.5))))
                     break
-    except (OSError, ValueError):
+    except OSError, ValueError:
         pass
     return workers
+
 
 def bam_fingerprint(bam_path):
     """Cheap identity for a BAM, used to invalidate the cache when it changes."""
@@ -293,13 +299,17 @@ def ensure_bam_index(bam_path, sample_dir, threads, notes):
             index_path = find_bam_index(bam_path)
             if index_path is not None:
                 return str(bam_path), str(index_path), True
-        detail = (result.stderr.strip().splitlines()[-1]
-                  if result.stderr.strip() else "unknown error")
-        notes.append(f"in-place indexing failed ({detail}); indexed a symlink "
-                     f"in the work folder instead")
+        detail = (
+            result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "unknown error"
+        )
+        notes.append(
+            f"in-place indexing failed ({detail}); indexed a symlink in the work folder instead"
+        )
     else:
-        notes.append(f"BAM directory is not writable; indexed a symlink under "
-                     f"{sample_dir} and will pass that path to FRASER")
+        notes.append(
+            f"BAM directory is not writable; indexed a symlink under "
+            f"{sample_dir} and will pass that path to FRASER"
+        )
 
     sample_dir.mkdir(parents=True, exist_ok=True)
     link_path = sample_dir / bam_path.name
@@ -309,13 +319,14 @@ def ensure_bam_index(bam_path, sample_dir, threads, notes):
 
     result = run_cmd(["samtools", "index", "-@", str(threads), str(link_path)])
     if result.returncode != 0:
-        raise RuntimeError(f"Failed to index BAM: {bam_path}\n"
-                           f"  Tried in place and under {sample_dir}.\n"
-                           f"  samtools said: {result.stderr.strip()}")
+        raise RuntimeError(
+            f"Failed to index BAM: {bam_path}\n"
+            f"  Tried in place and under {sample_dir}.\n"
+            f"  samtools said: {result.stderr.strip()}"
+        )
     index_path = find_bam_index(link_path)
     if index_path is None:
-        raise RuntimeError(f"samtools index reported success but produced no "
-                           f"index for {link_path}")
+        raise RuntimeError(f"samtools index reported success but produced no index for {link_path}")
     return str(link_path), str(index_path), True
 
 
@@ -370,12 +381,14 @@ def pick_sampling_regions(contigs, n_regions=8, window=20_000_000):
     a quarter of the way in, since telomeric and centromere-adjacent stretches
     are gene-poor.
     """
+
     def is_main(name):
         bare = name[3:] if name.lower().startswith("chr") else name
         return bare in {str(i) for i in range(1, 23)} | {"X"}
 
-    usable = sorted([(n, L) for n, L in contigs if is_main(n) and L > 30_000_000],
-                    key=lambda item: -item[1])
+    usable = sorted(
+        [(n, L) for n, L in contigs if is_main(n) and L > 30_000_000], key=lambda item: -item[1]
+    )
     regions = []
     for name, length in usable[:n_regions]:
         start = int(length * 0.25)
@@ -402,8 +415,9 @@ def scan_bam(bam_path, regions, max_reads, target_informative):
         cmd = ["samtools", "view", "-F", "0xD04", "-q", "30", str(bam_path)]
         if region is not None:
             cmd.append(region)
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, text=True, bufsize=1 << 20)
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1 << 20
+        )
         seen = 0
         try:
             for line in proc.stdout:
@@ -449,7 +463,8 @@ def scan_bam(bam_path, regions, max_reads, target_informative):
 
     n, info = counters["n_reads"], counters["n_informative"]
     return {
-        "n_reads": n, "n_paired": counters["n_paired"],
+        "n_reads": n,
+        "n_paired": counters["n_paired"],
         "paired_fraction": (counters["n_paired"] / n) if n else None,
         "n_informative_spliced": info,
         "n_read1_matching_xs": counters["same"],
@@ -476,20 +491,25 @@ def classify_layout(scan, sample_id):
     else:
         paired_end = "yes" if frac >= 0.5 else "no"
         if 0.1 < frac < 0.9:
-            notes.append(f"pairedEnd is unclear: {frac:.1%} of sampled reads carry "
-                         f"the paired flag, suggesting the BAM mixes libraries or "
-                         f"was filtered asymmetrically. Going with '{paired_end}'.")
+            notes.append(
+                f"pairedEnd is unclear: {frac:.1%} of sampled reads carry "
+                f"the paired flag, suggesting the BAM mixes libraries or "
+                f"was filtered asymmetrically. Going with '{paired_end}'."
+            )
 
     n_info = scan["n_informative_spliced"]
     if n_info < 100:
-        notes.append(f"strand undetermined: only {n_info} spliced read(s) carried "
-                     f"an XS:A: tag. STAR writes XS only with "
-                     f"--outSAMstrandField intronMotif. Set 'strand' in the "
-                     f"samplesheet (most human RNA-seq is 'reverse').")
+        notes.append(
+            f"strand undetermined: only {n_info} spliced read(s) carried "
+            f"an XS:A: tag. STAR writes XS only with "
+            f"--outSAMstrandField intronMotif. Set 'strand' in the "
+            f"samplesheet (most human RNA-seq is 'reverse')."
+        )
         return paired_end, "unknown", notes
     if n_info < 500:
-        notes.append(f"strand call rests on only {n_info} informative read(s); "
-                     f"treat it as provisional.")
+        notes.append(
+            f"strand call rests on only {n_info} informative read(s); treat it as provisional."
+        )
 
     # Bands are deliberately asymmetric and the uncertain zones fall to the
     # nearer *stranded* call, not to unstranded. Unstranded is a true coin flip,
@@ -508,11 +528,13 @@ def classify_layout(scan, sample_id):
         strand, confident = ("forward" if p > 0.58 else "reverse"), False
 
     if not confident:
-        notes.append(f"strand call is low confidence: {p:.1%} of {n_info} "
-                     f"informative reads match the intron strand, between the "
-                     f"expected ranges (>70% forward, <30% reverse, ~50% "
-                     f"unstranded). Calling it '{strand}'; set 'strand' in the "
-                     f"samplesheet to override.")
+        notes.append(
+            f"strand call is low confidence: {p:.1%} of {n_info} "
+            f"informative reads match the intron strand, between the "
+            f"expected ranges (>70% forward, <30% reverse, ~50% "
+            f"unstranded). Calling it '{strand}'; set 'strand' in the "
+            f"samplesheet to override."
+        )
     return paired_end, strand, notes
 
 
@@ -538,12 +560,14 @@ def process_one_sample(row, out_root, overwrite, threads, max_reads, target_info
     if cache_file.exists() and not overwrite:
         try:
             cached = json.loads(cache_file.read_text())
-        except (json.JSONDecodeError, OSError):
+        except json.JSONDecodeError, OSError:
             cached = None
         if cached is not None:
             same_bam = cached.get("bam_fingerprint") == fingerprint
-            same_request = (cached.get("requested_strand") == want_strand
-                            and cached.get("requested_pairedEnd") == want_paired)
+            same_request = (
+                cached.get("requested_strand") == want_strand
+                and cached.get("requested_pairedEnd") == want_paired
+            )
             index_ok = Path(cached.get("index_path", "")).exists()
             if same_bam and same_request and index_ok:
                 cached["from_cache"] = True
@@ -558,17 +582,18 @@ def process_one_sample(row, out_root, overwrite, threads, max_reads, target_info
     # scan we are doing anyway, and what a user means by "paired-end
     # sequencing" is not always what ended up inside the BAM.
     seq_style, contigs = read_bam_contigs(usable_bam)
-    scan = scan_bam(usable_bam, pick_sampling_regions(contigs),
-                    max_reads, target_informative)
+    scan = scan_bam(usable_bam, pick_sampling_regions(contigs), max_reads, target_informative)
     detected_paired, detected_strand, detect_notes = classify_layout(scan, sample_id)
     notes.extend(detect_notes)
 
     if want_paired == "auto":
         paired_end, paired_source = detected_paired, "detected"
     elif want_paired != detected_paired:
-        notes.append(f"samplesheet says pairedEnd={want_paired} but the BAM says "
-                     f"{detected_paired} ({scan['paired_fraction']:.1%} of reads "
-                     f"flagged paired). Using the BAM.")
+        notes.append(
+            f"samplesheet says pairedEnd={want_paired} but the BAM says "
+            f"{detected_paired} ({scan['paired_fraction']:.1%} of reads "
+            f"flagged paired). Using the BAM."
+        )
         paired_end, paired_source = detected_paired, "detected (overrides samplesheet)"
     else:
         paired_end, paired_source = want_paired, "samplesheet (confirmed by BAM)"
@@ -577,29 +602,41 @@ def process_one_sample(row, out_root, overwrite, threads, max_reads, target_info
         # The user has told us; whether detection succeeded is irrelevant.
         strand, strand_source = want_strand, "samplesheet"
         if detected_strand not in ("unknown", want_strand):
-            notes.append(f"samplesheet says strand={want_strand}, BAM evidence "
-                         f"suggests {detected_strand} "
-                         f"({scan['fraction_matching_xs']:.1%} of "
-                         f"{scan['n_informative_spliced']} informative reads match "
-                         f"the intron strand). Using the samplesheet value.")
+            notes.append(
+                f"samplesheet says strand={want_strand}, BAM evidence "
+                f"suggests {detected_strand} "
+                f"({scan['fraction_matching_xs']:.1%} of "
+                f"{scan['n_informative_spliced']} informative reads match "
+                f"the intron strand). Using the samplesheet value."
+            )
     else:
         strand, strand_source = detected_strand, "detected"
 
     record = {
-        "sampleID": sample_id, "sample_type": row["sample_type"],
-        "original_bam": str(Path(bam_path).resolve()), "rna_path": usable_bam,
-        "index_path": index_path, "index_built": built,
-        "strand": strand, "pairedEnd": paired_end,
-        "strand_source": strand_source, "pairedEnd_source": paired_source,
-        "detected_strand": detected_strand, "detected_pairedEnd": detected_paired,
-        "requested_strand": want_strand, "requested_pairedEnd": want_paired,
-        "SeqLevelStyle": seq_style, "n_contigs": len(contigs),
-        "evidence": scan, "bam_fingerprint": fingerprint,
+        "sampleID": sample_id,
+        "sample_type": row["sample_type"],
+        "original_bam": str(Path(bam_path).resolve()),
+        "rna_path": usable_bam,
+        "index_path": index_path,
+        "index_built": built,
+        "strand": strand,
+        "pairedEnd": paired_end,
+        "strand_source": strand_source,
+        "pairedEnd_source": paired_source,
+        "detected_strand": detected_strand,
+        "detected_pairedEnd": detected_paired,
+        "requested_strand": want_strand,
+        "requested_pairedEnd": want_paired,
+        "SeqLevelStyle": seq_style,
+        "n_contigs": len(contigs),
+        "evidence": scan,
+        "bam_fingerprint": fingerprint,
         "processed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     cache_file.write_text(json.dumps(record, indent=2))
     record["from_cache"] = False
     return record, notes
+
 
 # ---------------------------------------------------------------------------
 # ProcessBAM: contig normalisation
@@ -620,25 +657,27 @@ def main_sequence_dict(reference_dict, out_dict, style):
     if out_dict.exists():
         return out_dict
 
-    wanted = ({f"chr{c}" for c in MAIN_CONTIGS_BARE} if style == "UCSC"
-              else set(MAIN_CONTIGS_BARE))
+    wanted = {f"chr{c}" for c in MAIN_CONTIGS_BARE} if style == "UCSC" else set(MAIN_CONTIGS_BARE)
     lines, kept = [], []
     with open(reference_dict) as fh:
         for line in fh:
             if line.startswith("@SQ"):
-                name = next((f[3:] for f in line.rstrip("\n").split("\t")
-                             if f.startswith("SN:")), None)
+                name = next(
+                    (f[3:] for f in line.rstrip("\n").split("\t") if f.startswith("SN:")), None
+                )
                 if name in wanted:
                     kept.append(line)
             else:
                 lines.append(line)
 
     if not kept:
-        raise RuntimeError(f"no main chromosomes found in {reference_dict} under "
-                           f"{style} naming - is the reference the right build?")
+        raise RuntimeError(
+            f"no main chromosomes found in {reference_dict} under "
+            f"{style} naming - is the reference the right build?"
+        )
 
-    hd = [l for l in lines if l.startswith("@HD")] or ["@HD\tVN:1.6\tSO:unsorted\n"]
-    rest = [l for l in lines if not l.startswith("@HD")]
+    hd = [l for l in lines if l.startswith("@HD")] or ["@HD\tVN:1.6\tSO:unsorted\n"]  # noqa: E741
+    rest = [l for l in lines if not l.startswith("@HD")]  # noqa: E741
 
     out_dict.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_dict.with_suffix(".tmp.dict")
@@ -706,15 +745,19 @@ def needs_normalising(contigs, target):
     shared = [c for c in target_names if c in bam_lengths]
 
     if not shared:
-        raise RuntimeError(f"the BAM shares no main chromosome with the reference "
-                           f"(BAM: {bam_names[:3]}..., "
-                           f"reference: {target_names[:3]}...)")
+        raise RuntimeError(
+            f"the BAM shares no main chromosome with the reference "
+            f"(BAM: {bam_names[:3]}..., "
+            f"reference: {target_names[:3]}...)"
+        )
 
     mismatched = [c for c, L in target if c in bam_lengths and bam_lengths[c] != L]
     if mismatched:
-        raise RuntimeError(f"contig lengths differ from the reference for "
-                           f"{mismatched[:3]} - the BAM was aligned against a "
-                           f"different genome build")
+        raise RuntimeError(
+            f"contig lengths differ from the reference for "
+            f"{mismatched[:3]} - the BAM was aligned against a "
+            f"different genome build"
+        )
 
     reasons = []
     if [c for c in bam_names if c in set(shared)] != shared:
@@ -749,11 +792,23 @@ def reorder_bam(bam_path, out_bam, seq_dict):
         # space than the default, and the default already comes out smaller
         # than the input in practice.
         result = subprocess.run(
-            ["gatk", "ReorderSam", "-I", str(bam_path), "-O", str(tmp_bam),
-             "-SD", str(seq_dict),
-             "--ALLOW_INCOMPLETE_DICT_CONCORDANCE", "true",
-             "--CREATE_INDEX", "true"],
-            capture_output=True, text=True)
+            [
+                "gatk",
+                "ReorderSam",
+                "-I",
+                str(bam_path),
+                "-O",
+                str(tmp_bam),
+                "-SD",
+                str(seq_dict),
+                "--ALLOW_INCOMPLETE_DICT_CONCORDANCE",
+                "true",
+                "--CREATE_INDEX",
+                "true",
+            ],
+            capture_output=True,
+            text=True,
+        )
         if result.returncode != 0:
             raise RuntimeError(f"ReorderSam failed: {result.stderr.strip()[-300:]}")
         if not tmp_bam.exists():
@@ -807,8 +862,7 @@ def normalise_one_bam(sample_id, bam_path, out_root, seq_dict, target, overwrite
         return sample_id, str(bam_path), "failed", str(exc)
 
 
-def normalise_bams_parallel(cohort, out_root, fasta_references,
-                            overwrite=False, max_workers=None):
+def normalise_bams_parallel(cohort, out_root, fasta_references, overwrite=False, max_workers=None):
     """
     Rewrite every BAM in the cohort whose contigs disagree with the reference.
 
@@ -824,10 +878,8 @@ def normalise_bams_parallel(cohort, out_root, fasta_references,
     for style in set(cohort["SeqLevelStyle"]) | {"UCSC"}:
         if style == "unknown":
             continue
-        ref_dict = (fasta_references.dict_ucsc if style == "UCSC"
-                    else fasta_references.dict)
-        path = main_sequence_dict(ref_dict,
-                                  out_root / f"_main_{style.lower()}.dict", style)
+        ref_dict = fasta_references.dict_ucsc if style == "UCSC" else fasta_references.dict
+        path = main_sequence_dict(ref_dict, out_root / f"_main_{style.lower()}.dict", style)
         dicts[style] = path
         targets[style] = dict_contigs(path)
 
@@ -836,28 +888,39 @@ def normalise_bams_parallel(cohort, out_root, fasta_references,
         # storage bandwidth rather than by cores.
         max_workers = max(1, min(len(cohort), get_available_cpus() // 4, 8))
 
-    print(f"\nChecking {len(cohort)} BAM(s) against the reference "
-          f"({max_workers} at a time)")
+    print(f"\nChecking {len(cohort)} BAM(s) against the reference ({max_workers} at a time)")
 
     results, failures, reasons = {}, [], {}
     tally = {"already matches": 0, "reused": 0, "normalised": 0, "failed": 0}
 
-    bar = tqdm(total=len(cohort), unit="sample", desc="normalising BAMs",
-               ascii=True,
-               bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]")
+    bar = tqdm(
+        total=len(cohort),
+        unit="sample",
+        desc="normalising BAMs",
+        ascii=True,
+        bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]",
+    )
     stop = threading.Event()
-    threading.Thread(target=lambda: [bar.refresh() for _ in
-                                     iter(lambda: stop.wait(15), True)],
-                     daemon=True).start()
+    threading.Thread(
+        target=lambda: [bar.refresh() for _ in iter(lambda: stop.wait(15), True)], daemon=True
+    ).start()
     try:
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = []
             for _, row in cohort.iterrows():
                 style = row["SeqLevelStyle"]
                 style = "UCSC" if style == "unknown" else style
-                futures.append(pool.submit(
-                    normalise_one_bam, str(row["sampleID"]), str(row["rna_path"]),
-                    out_root, dicts[style], targets[style], overwrite))
+                futures.append(
+                    pool.submit(
+                        normalise_one_bam,
+                        str(row["sampleID"]),
+                        str(row["rna_path"]),
+                        out_root,
+                        dicts[style],
+                        targets[style],
+                        overwrite,
+                    )
+                )
             for future in as_completed(futures):
                 sid, path, status, detail = future.result()
                 results[sid] = path
@@ -876,14 +939,18 @@ def normalise_bams_parallel(cohort, out_root, fasta_references,
     for reason, n in reasons.items():
         print(f"  {n} sample(s): {reason}")
     if failures:
-        print(f"  WARNING: {len(failures)} sample(s) kept their original BAM; "
-              f"GATK steps may silently drop contigs for them.")
+        print(
+            f"  WARNING: {len(failures)} sample(s) kept their original BAM; "
+            f"GATK steps may silently drop contigs for them."
+        )
 
     return results
+
 
 # ---------------------------------------------------------------------------
 # Cohort-method result layout
 # ---------------------------------------------------------------------------
+
 
 def analysis_layout(root, analysis_name):
     """
@@ -912,12 +979,15 @@ def analysis_layout(root, analysis_name):
     Returns (shared_dir, analysis_dir, out_dir), all three created.
     """
     if not re.fullmatch(r"[A-Za-z0-9._-]+", analysis_name):
-        raise ValueError(f"analysis_name must be filename-safe (letters, digits, "
-                         f"'.', '_', '-'); got {analysis_name!r}. It is used as "
-                         f"a directory name.")
+        raise ValueError(
+            f"analysis_name must be filename-safe (letters, digits, "
+            f"'.', '_', '-'); got {analysis_name!r}. It is used as "
+            f"a directory name."
+        )
     if analysis_name == "_cohort":
-        raise ValueError("analysis_name '_cohort' collides with the shared "
-                         "cohort folder; pick another name.")
+        raise ValueError(
+            "analysis_name '_cohort' collides with the shared cohort folder; pick another name."
+        )
     root = Path(root)
     shared_dir = root / "_cohort"
     analysis_dir = root / analysis_name
@@ -926,9 +996,11 @@ def analysis_layout(root, analysis_name):
     out_dir.mkdir(parents=True, exist_ok=True)
     return shared_dir, analysis_dir, out_dir
 
+
 # ---------------------------------------------------------------------------
 # FRASER
 # ---------------------------------------------------------------------------
+
 
 def count_cached_samples(shared_dir, analysis_dir, analysis_name, sample_ids, case_ids):
     """
@@ -952,10 +1024,8 @@ def count_cached_samples(shared_dir, analysis_dir, analysis_name, sample_ids, ca
     """
     nonsplit_dir = Path(shared_dir) / "cache" / "nonSplicedCounts" / analysis_name
     analysis_dir = Path(analysis_dir)
-    done = sum(1 for sid in sample_ids
-               if (nonsplit_dir / f"nonSplicedCounts-{sid}.h5").exists())
-    done += sum(1 for sid in case_ids
-                if (analysis_dir / str(sid) / "junctions.tsv.gz").exists())
+    done = sum(1 for sid in sample_ids if (nonsplit_dir / f"nonSplicedCounts-{sid}.h5").exists())
+    done += sum(1 for sid in case_ids if (analysis_dir / str(sid) / "junctions.tsv.gz").exists())
     return done
 
 
@@ -971,19 +1041,25 @@ def stream_r_output(proc, log, shared_dir, analysis_dir, analysis_name, sample_i
     one line rather than a scrolling wall. Everything reaches the log; only
     genuine errors interrupt.
     """
-    bar = tqdm(total=len(sample_ids) + len(case_ids), unit="step",
-               desc="starting", ascii=True,
-               bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]")
+    bar = tqdm(
+        total=len(sample_ids) + len(case_ids),
+        unit="step",
+        desc="starting",
+        ascii=True,
+        bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]",
+    )
     stop = threading.Event()
 
     def watch():
         while not stop.wait(10):
-            done = min(count_cached_samples(shared_dir, analysis_dir, analysis_name, sample_ids, case_ids),
-                       bar.total)
+            done = min(
+                count_cached_samples(shared_dir, analysis_dir, analysis_name, sample_ids, case_ids),
+                bar.total,
+            )
             if done > bar.n:
                 bar.update(done - bar.n)
             else:
-                bar.refresh()   # keeps the elapsed clock moving
+                bar.refresh()  # keeps the elapsed clock moving
 
     threading.Thread(target=watch, daemon=True).start()
     errors = []
@@ -1005,18 +1081,23 @@ def stream_r_output(proc, log, shared_dir, analysis_dir, analysis_name, sample_i
     return errors
 
 
-def invoke_r(cmd, log_path, shared_dir, analysis_dir, analysis_name,
-             sample_ids, case_ids, append=False):
+def invoke_r(
+    cmd, log_path, shared_dir, analysis_dir, analysis_name, sample_ids, case_ids, append=False
+):
     """Run one attempt, streaming output to the log. Returns (rc, seconds)."""
     started = time.time()
     with open(log_path, "a" if append else "w") as log:
         log.write("\n" + " ".join(cmd) + "\n\n")
         log.flush()
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True,
-                                bufsize=1, cwd=shared_dir)
-        stream_r_output(proc, log, shared_dir, analysis_dir, analysis_name,
-                        sample_ids, case_ids)
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            cwd=shared_dir,
+        )
+        stream_r_output(proc, log, shared_dir, analysis_dir, analysis_name, sample_ids, case_ids)
     return proc.returncode, time.time() - started
 
 
@@ -1024,17 +1105,23 @@ def split_count_cache_file(cohort_dir, sample_id):
     return Path(cohort_dir) / "cache" / "splitCounts" / f"splitCounts-{sample_id}.RDS"
 
 
-def count_split_one(sample_id, anno_path, cohort_dir, analysis_name,
-                    keep_scaffolds, timeout):
+def count_split_one(sample_id, anno_path, cohort_dir, analysis_name, keep_scaffolds, timeout):
     """
     Count split reads for one sample in its own R process.
 
     Returns (sample_id, ok, detail). Never raises: a failure costs one sample,
     not the batch.
     """
-    cmd = ["Rscript", "--vanilla", str(rscript_path("count_split_one.R")),
-           str(anno_path), str(cohort_dir), analysis_name, str(sample_id),
-           "TRUE" if keep_scaffolds else "FALSE"]
+    cmd = [
+        "Rscript",
+        "--vanilla",
+        str(rscript_path("count_split_one.R")),
+        str(anno_path),
+        str(cohort_dir),
+        analysis_name,
+        str(sample_id),
+        "TRUE" if keep_scaffolds else "FALSE",
+    ]
     log_path = Path(cohort_dir) / "logs" / f"count-{sample_id}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1045,16 +1132,17 @@ def count_split_one(sample_id, anno_path, cohort_dir, analysis_name,
     scratch.mkdir(parents=True, exist_ok=True)
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True,
-                                timeout=timeout, cwd=scratch)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=scratch)
     except subprocess.TimeoutExpired:
         # A timeout with the cache file already in place means the counting
         # finished and the process failed to exit, which is not the same thing
         # as the counting failing. Taking the result saves a recount that costs
         # as long again as the wait that just expired.
         if split_count_cache_file(cohort_dir, sample_id).exists():
-            log_path.write_text(f"timed out after {timeout}s, but the cache file "
-                                f"was already written; treated as done\n")
+            log_path.write_text(
+                f"timed out after {timeout}s, but the cache file "
+                f"was already written; treated as done\n"
+            )
             return sample_id, True, ""
         log_path.write_text(f"timed out after {timeout}s\n")
         return sample_id, False, f"timed out after {timeout / 3600:.1f}h"
@@ -1067,8 +1155,9 @@ def count_split_one(sample_id, anno_path, cohort_dir, analysis_name,
     return sample_id, True, ""
 
 
-def count_split_reads_parallel(anno, anno_path, cohort_dir, analysis_name,
-                               max_workers=3, keep_scaffolds=False, timeout = None):
+def count_split_reads_parallel(
+    anno, anno_path, cohort_dir, analysis_name, max_workers=3, keep_scaffolds=False, timeout=None
+):
     """
     Count split reads for every sample, one process each.
 
@@ -1089,24 +1178,40 @@ def count_split_reads_parallel(anno, anno_path, cohort_dir, analysis_name,
         print(f"Split reads: all {len(sample_ids)} sample(s) already counted.")
         return []
 
-    print(f"Counting split reads for {len(todo)} sample(s) "
-          f"({len(sample_ids) - len(todo)} already cached), "
-          f"{max_workers} process(es) at a time.")
+    print(
+        f"Counting split reads for {len(todo)} sample(s) "
+        f"({len(sample_ids) - len(todo)} already cached), "
+        f"{max_workers} process(es) at a time."
+    )
 
     failures = []
-    bar = tqdm(total=len(todo), unit="sample", desc="split reads", ascii=True,
-               bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]")
+    bar = tqdm(
+        total=len(todo),
+        unit="sample",
+        desc="split reads",
+        ascii=True,
+        bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]",
+    )
     # Without a heartbeat the bar renders once then freezes: as_completed blocks
     # until something finishes and a sample can take half an hour.
     stop = threading.Event()
-    threading.Thread(target=lambda: [bar.refresh() for _ in
-                                     iter(lambda: stop.wait(15), True)],
-                     daemon=True).start()
+    threading.Thread(
+        target=lambda: [bar.refresh() for _ in iter(lambda: stop.wait(15), True)], daemon=True
+    ).start()
     try:
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = [pool.submit(count_split_one, sid, anno_path, cohort_dir,
-                                   analysis_name, keep_scaffolds, timeout)
-                       for sid in todo]
+            futures = [
+                pool.submit(
+                    count_split_one,
+                    sid,
+                    anno_path,
+                    cohort_dir,
+                    analysis_name,
+                    keep_scaffolds,
+                    timeout,
+                )
+                for sid in todo
+            ]
             for future in as_completed(futures):
                 sid, ok, detail = future.result()
                 if not ok:
@@ -1123,15 +1228,22 @@ def count_split_reads_parallel(anno, anno_path, cohort_dir, analysis_name,
     # fail again, and now their R-level error survives to reach the log.
     if failures and max_workers > 1:
         retry_ids = [sid for sid, _ in failures]
-        print(f"\nRetrying {len(retry_ids)} failed sample(s) one at a time, so "
-              f"each gets the full memory budget: {retry_ids}")
+        print(
+            f"\nRetrying {len(retry_ids)} failed sample(s) one at a time, so "
+            f"each gets the full memory budget: {retry_ids}"
+        )
         still_failing = []
-        bar = tqdm(total=len(retry_ids), unit="sample", desc="retry (serial)",
-                   ascii=True,
-                   bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]")
+        bar = tqdm(
+            total=len(retry_ids),
+            unit="sample",
+            desc="retry (serial)",
+            ascii=True,
+            bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]",
+        )
         for sid in retry_ids:
-            _, ok, detail = count_split_one(sid, anno_path, cohort_dir,
-                                            analysis_name, keep_scaffolds, timeout)
+            _, ok, detail = count_split_one(
+                sid, anno_path, cohort_dir, analysis_name, keep_scaffolds, timeout
+            )
             bar.write(f"  recovered {sid}" if ok else f"  FAILED again {sid}: {detail}")
             if not ok:
                 still_failing.append((sid, detail))
@@ -1155,13 +1267,19 @@ def write_gene_ranges(gencode_path, out_path):
     required = {"seqname", "start", "end", "strand", "gene_name", "gene_type"}
     missing = required - set(genes.columns)
     if missing:
-        raise ValueError(f"GENCODE annotation is missing expected column(s): "
-                         f"{sorted(missing)}\n  Looked in: {gencode_path}")
+        raise ValueError(
+            f"GENCODE annotation is missing expected column(s): "
+            f"{sorted(missing)}\n  Looked in: {gencode_path}"
+        )
 
     genes = genes[genes["gene_type"] == "protein_coding"]
-    genes = (genes[["seqname", "start", "end", "strand", "gene_name"]]
-             .rename(columns={"seqname": "chr"}).dropna()
-             .sort_values(["chr", "start", "end"]).reset_index(drop=True))
+    genes = (
+        genes[["seqname", "start", "end", "strand", "gene_name"]]
+        .rename(columns={"seqname": "chr"})
+        .dropna()
+        .sort_values(["chr", "start", "end"])
+        .reset_index(drop=True)
+    )
     if genes.empty:
         raise ValueError(f"No protein-coding genes found in {gencode_path}")
 
@@ -1189,45 +1307,57 @@ def prepare_fraser_cohort(rna_cohort):
     if unknown.any():
         bad_cases = cohort.loc[unknown & (cohort["sample_type"] == "case"), "sampleID"]
         if len(bad_cases) > 0:
-            raise RuntimeError(f"Library layout could not be determined for case "
-                               f"sample(s): {bad_cases.tolist()}\n"
-                               f"  Set 'strand' and/or 'pairedEnd' explicitly in "
-                               f"the samplesheet. Most human RNA-seq is "
-                               f"strand='reverse'.")
+            raise RuntimeError(
+                f"Library layout could not be determined for case "
+                f"sample(s): {bad_cases.tolist()}\n"
+                f"  Set 'strand' and/or 'pairedEnd' explicitly in "
+                f"the samplesheet. Most human RNA-seq is "
+                f"strand='reverse'."
+            )
         dropped = cohort.loc[unknown, "sampleID"].tolist()
         print(f"  dropping {len(dropped)} control(s) with unknown layout: {dropped}")
         cohort = cohort.loc[~unknown].copy()
 
     case_strands = set(cohort.loc[cohort["sample_type"] == "case", "strand"])
     if "unstranded" in case_strands and case_strands & {"forward", "reverse"}:
-        raise RuntimeError(f"The case samples themselves mix stranded and "
-                           f"unstranded libraries ({sorted(case_strands)}).\n"
-                           f"  FRASER cannot model them together; run them as "
-                           f"separate cohorts.")
+        raise RuntimeError(
+            f"The case samples themselves mix stranded and "
+            f"unstranded libraries ({sorted(case_strands)}).\n"
+            f"  FRASER cannot model them together; run them as "
+            f"separate cohorts."
+        )
 
     cases_are_stranded = bool(case_strands & {"forward", "reverse"})
-    incompatible = ((cohort["strand"] == "unstranded") if cases_are_stranded
-                    else cohort["strand"].isin(["forward", "reverse"])) \
-        & (cohort["sample_type"] == "control")
+    incompatible = (
+        (cohort["strand"] == "unstranded")
+        if cases_are_stranded
+        else cohort["strand"].isin(["forward", "reverse"])
+    ) & (cohort["sample_type"] == "control")
     if incompatible.any():
         dropped = cohort.loc[incompatible, "sampleID"].tolist()
-        print(f"  dropping {len(dropped)} control(s) incompatible with the cases' "
-              f"library type: {dropped}")
+        print(
+            f"  dropping {len(dropped)} control(s) incompatible with the cases' "
+            f"library type: {dropped}"
+        )
         cohort = cohort.loc[~incompatible].copy()
 
     if int((cohort["sample_type"] == "case").sum()) == 0:
         raise RuntimeError("No usable case sample remains; nothing to analyse.")
 
     if len(cohort) < 50:
-        print(f"  WARNING: only {len(cohort)} sample(s) in the cohort. DROP "
-              f"recommends at least 50 of the same tissue and protocol; with "
-              f"fewer, the latent space stays small and p-values run conservative.")
+        print(
+            f"  WARNING: only {len(cohort)} sample(s) in the cohort. DROP "
+            f"recommends at least 50 of the same tissue and protocol; with "
+            f"fewer, the latent space stays small and p-values run conservative."
+        )
 
     if len(set(cohort["strand"]) & {"forward", "reverse"}) > 1:
-        print(f"  NOTE: the cohort mixes forward and reverse libraries "
-              f"{cohort['strand'].value_counts().to_dict()}. FRASER counts each "
-              f"BAM with its own strandMode so this is handled correctly, but it "
-              f"remains a technical covariate for the autoencoder to absorb.")
+        print(
+            f"  NOTE: the cohort mixes forward and reverse libraries "
+            f"{cohort['strand'].value_counts().to_dict()}. FRASER counts each "
+            f"BAM with its own strandMode so this is handled correctly, but it "
+            f"remains a technical covariate for the autoencoder to absorb."
+        )
 
     return build_fraser_anno(cohort, with_seqlevelstyle=True), cohort.reset_index(drop=True)
 
@@ -1235,6 +1365,7 @@ def prepare_fraser_cohort(rna_cohort):
 # ---------------------------------------------------------------------------
 # OUTRIDER
 # ---------------------------------------------------------------------------
+
 
 def write_gene_saf(gene_ranges_tsv, out_path):
     """
@@ -1246,9 +1377,15 @@ def write_gene_saf(gene_ranges_tsv, out_path):
     'GeneSymbol' column downstream expects, with no later join.
     """
     genes = pd.read_csv(gene_ranges_tsv, sep="\t")
-    saf = pd.DataFrame({"GeneID": genes["gene_name"], "Chr": genes["chr"],
-                        "Start": genes["start"], "End": genes["end"],
-                        "Strand": genes["strand"]}).dropna()
+    saf = pd.DataFrame(
+        {
+            "GeneID": genes["gene_name"],
+            "Chr": genes["chr"],
+            "Start": genes["start"],
+            "End": genes["end"],
+            "Strand": genes["strand"],
+        }
+    ).dropna()
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     saf.to_csv(out_path, sep="\t", index=False)
@@ -1259,8 +1396,7 @@ def expr_count_cache_file(cache_dir, sample_id):
     return Path(cache_dir) / f"geneCounts-{sample_id}.tsv.gz"
 
 
-def count_expression_one(sample_id, anno_path, saf_path, cache_dir, sample_dir,
-                         threads, timeout):
+def count_expression_one(sample_id, anno_path, saf_path, cache_dir, sample_dir, threads, timeout):
     """
     Count one sample in its own R process. Returns (id, ok, detail).
 
@@ -1272,15 +1408,22 @@ def count_expression_one(sample_id, anno_path, saf_path, cache_dir, sample_dir,
     """
     scratch = Path(sample_dir) / "_tmp"
     scratch.mkdir(parents=True, exist_ok=True)
-    cmd = ["Rscript", "--vanilla", str(rscript_path("count_expression_one.R")),
-           str(anno_path), str(saf_path), str(cache_dir), str(sample_id),
-           str(threads), str(scratch)]
+    cmd = [
+        "Rscript",
+        "--vanilla",
+        str(rscript_path("count_expression_one.R")),
+        str(anno_path),
+        str(saf_path),
+        str(cache_dir),
+        str(sample_id),
+        str(threads),
+        str(scratch),
+    ]
     log_path = Path(cache_dir).parent.parent / "logs" / f"expr-{sample_id}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True,
-                                timeout=timeout, cwd=scratch)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=scratch)
     except subprocess.TimeoutExpired:
         log_path.write_text(f"timed out after {timeout}s\n")
         return sample_id, False, f"timed out after {timeout / 3600:.1f}h"
@@ -1296,8 +1439,9 @@ def count_expression_one(sample_id, anno_path, saf_path, cache_dir, sample_dir,
     return sample_id, False, "exited cleanly but wrote no counts"
 
 
-def count_expression_parallel(anno, anno_path, saf_path, cache_dir, root,
-                              max_workers, threads_each, timeout = None):
+def count_expression_parallel(
+    anno, anno_path, saf_path, cache_dir, root, max_workers, threads_each, timeout=None
+):
     """
     Count genes for every sample, one process each.
 
@@ -1314,22 +1458,39 @@ def count_expression_parallel(anno, anno_path, saf_path, cache_dir, root,
         print(f"Gene counts: all {len(sample_ids)} sample(s) already counted.")
         return []
 
-    print(f"Counting genes for {len(todo)} sample(s) "
-          f"({len(sample_ids) - len(todo)} already cached), "
-          f"{max_workers} process(es) x {threads_each} thread(s).")
+    print(
+        f"Counting genes for {len(todo)} sample(s) "
+        f"({len(sample_ids) - len(todo)} already cached), "
+        f"{max_workers} process(es) x {threads_each} thread(s)."
+    )
 
     failures = []
-    bar = tqdm(total=len(todo), unit="sample", desc="gene counts", ascii=True,
-               bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]")
+    bar = tqdm(
+        total=len(todo),
+        unit="sample",
+        desc="gene counts",
+        ascii=True,
+        bar_format="{desc:<38} {bar} {n_fmt}/{total_fmt} [{elapsed}]",
+    )
     stop = threading.Event()
-    threading.Thread(target=lambda: [bar.refresh() for _ in
-                                     iter(lambda: stop.wait(15), True)],
-                     daemon=True).start()
+    threading.Thread(
+        target=lambda: [bar.refresh() for _ in iter(lambda: stop.wait(15), True)], daemon=True
+    ).start()
     try:
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = [pool.submit(count_expression_one, sid, anno_path, saf_path,
-                                   cache_dir, Path(root) / sid, threads_each, timeout)
-                       for sid in todo]
+            futures = [
+                pool.submit(
+                    count_expression_one,
+                    sid,
+                    anno_path,
+                    saf_path,
+                    cache_dir,
+                    Path(root) / sid,
+                    threads_each,
+                    timeout,
+                )
+                for sid in todo
+            ]
             for future in as_completed(futures):
                 sid, ok, detail = future.result()
                 if not ok:
@@ -1345,6 +1506,7 @@ def count_expression_parallel(anno, anno_path, saf_path, cache_dir, root,
 # ---------------------------------------------------------------------------
 # ASE
 # ---------------------------------------------------------------------------
+
 
 def bh_fdr(pvals):
     """
@@ -1414,9 +1576,11 @@ def ensure_vcf_index(vcf_path):
     for suffix in (".tbi", ".csi", ".idx"):
         if Path(str(vcf_path) + suffix).exists():
             return True, ""
-    result = (run_cmd(["bcftools", "index", "-t", "-f", str(vcf_path)])
-              if str(vcf_path).endswith(".gz")
-              else run_cmd(["gatk", "IndexFeatureFile", "-I", str(vcf_path)]))
+    result = (
+        run_cmd(["bcftools", "index", "-t", "-f", str(vcf_path)])
+        if str(vcf_path).endswith(".gz")
+        else run_cmd(["gatk", "IndexFeatureFile", "-I", str(vcf_path)])
+    )
     if result.returncode != 0:
         return False, f"could not index {vcf_path.name}: {result.stderr.strip()[-200:]}"
     return True, ""
@@ -1441,11 +1605,23 @@ def rename_vcf_contigs(vcf_path, target_style, out_dir):
     map_file = out_dir / "chrom_rename.txt"
     map_file.write_text("".join(f"{a}\t{b}\n" for a, b in pairs))
     out_vcf = out_dir / "renamed.vcf.gz"
-    result = run_cmd(["bcftools", "annotate", "--rename-chrs", str(map_file),
-                      "-O", "z", "-o", str(out_vcf), str(vcf_path)])
+    result = run_cmd(
+        [
+            "bcftools",
+            "annotate",
+            "--rename-chrs",
+            str(map_file),
+            "-O",
+            "z",
+            "-o",
+            str(out_vcf),
+            str(vcf_path),
+        ]
+    )
     if result.returncode != 0:
-        raise RuntimeError(f"bcftools annotate failed while renaming contigs: "
-                           f"{result.stderr.strip()[-300:]}")
+        raise RuntimeError(
+            f"bcftools annotate failed while renaming contigs: {result.stderr.strip()[-300:]}"
+        )
     ok, detail = ensure_vcf_index(out_vcf)
     if not ok:
         raise RuntimeError(detail)
@@ -1472,18 +1648,37 @@ def compute_mae(counts_path, sample_id, min_depth, ratio_thr, fdr_alpha):
     threshold is adaptive. A 1/10 site, at p = 0.02, realistically never does.
     """
     df = pd.read_csv(counts_path, sep="\t")
-    rename = {"contig": "CHROM", "position": "POS", "refAllele": "REF",
-              "altAllele": "ALT", "refCount": "REF_COUNT",
-              "altCount": "ALT_COUNT", "totalCount": "TOTAL_COUNT"}
+    rename = {
+        "contig": "CHROM",
+        "position": "POS",
+        "refAllele": "REF",
+        "altAllele": "ALT",
+        "refCount": "REF_COUNT",
+        "altCount": "ALT_COUNT",
+        "totalCount": "TOTAL_COUNT",
+    }
     missing = set(rename) - set(df.columns)
     if missing:
-        raise RuntimeError(f"ASEReadCounter output is missing expected column(s): "
-                           f"{sorted(missing)}")
+        raise RuntimeError(
+            f"ASEReadCounter output is missing expected column(s): {sorted(missing)}"
+        )
     df = df.rename(columns=rename)
     df = df[df["TOTAL_COUNT"] >= min_depth].copy()
 
-    columns = ["sampleID", "CHROM", "POS", "REF", "ALT", "REF_COUNT", "ALT_COUNT",
-               "TOTAL_COUNT", "ALT_RATIO", "PVAL", "QVAL", "IS_MAE"]
+    columns = [
+        "sampleID",
+        "CHROM",
+        "POS",
+        "REF",
+        "ALT",
+        "REF_COUNT",
+        "ALT_COUNT",
+        "TOTAL_COUNT",
+        "ALT_RATIO",
+        "PVAL",
+        "QVAL",
+        "IS_MAE",
+    ]
     if df.empty:
         return pd.DataFrame(columns=columns), 0
 
@@ -1493,28 +1688,48 @@ def compute_mae(counts_path, sample_id, min_depth, ratio_thr, fdr_alpha):
     # An exact binomial test cannot be vectorised, but (alt, total) repeats
     # heavily - tens of thousands of rows collapse to a few thousand distinct
     # pairs - so each distinct pair is tested once.
-    pairs, inverse = np.unique(np.column_stack([alt, total]), axis=0,
-                               return_inverse=True)
-    unique_p = np.array([binomtest(int(k), int(n), 0.5, alternative="two-sided").pvalue
-                         for k, n in pairs])
+    pairs, inverse = np.unique(np.column_stack([alt, total]), axis=0, return_inverse=True)
+    unique_p = np.array(
+        [binomtest(int(k), int(n), 0.5, alternative="two-sided").pvalue for k, n in pairs]
+    )
     pvals = unique_p[inverse]
     qvals = bh_fdr(pvals)
     ratio = alt / total
 
-    out = pd.DataFrame({
-        "sampleID": sample_id, "CHROM": df["CHROM"].to_numpy(),
-        "POS": df["POS"].to_numpy(), "REF": df["REF"].to_numpy(),
-        "ALT": df["ALT"].to_numpy(), "REF_COUNT": df["REF_COUNT"].to_numpy(),
-        "ALT_COUNT": alt, "TOTAL_COUNT": total, "ALT_RATIO": ratio,
-        "PVAL": pvals, "QVAL": qvals,
-        "IS_MAE": (((ratio <= ratio_thr) | (ratio >= 1 - ratio_thr))
-                   & (qvals < fdr_alpha)).astype(int),
-    })
+    out = pd.DataFrame(
+        {
+            "sampleID": sample_id,
+            "CHROM": df["CHROM"].to_numpy(),
+            "POS": df["POS"].to_numpy(),
+            "REF": df["REF"].to_numpy(),
+            "ALT": df["ALT"].to_numpy(),
+            "REF_COUNT": df["REF_COUNT"].to_numpy(),
+            "ALT_COUNT": alt,
+            "TOTAL_COUNT": total,
+            "ALT_RATIO": ratio,
+            "PVAL": pvals,
+            "QVAL": qvals,
+            "IS_MAE": (
+                ((ratio <= ratio_thr) | (ratio >= 1 - ratio_thr)) & (qvals < fdr_alpha)
+            ).astype(int),
+        }
+    )
     return out, int(out["IS_MAE"].sum())
 
 
-def run_ase_one(row, out_root, fasta_references, overwrite, min_depth, min_mapq,
-                min_baseq, ratio_thr, fdr_alpha, timeout, max_depth=10000):
+def run_ase_one(
+    row,
+    out_root,
+    fasta_references,
+    overwrite,
+    min_depth,
+    min_mapq,
+    min_baseq,
+    ratio_thr,
+    fdr_alpha,
+    timeout,
+    max_depth=10000,
+):
     """
     Full ASE pipeline for one sample. Returns
     (sample_id, ok, detail, notes, n_sites, n_mae).
@@ -1533,8 +1748,14 @@ def run_ase_one(row, out_root, fasta_references, overwrite, min_depth, min_mapq,
 
     if out_path.exists() and not overwrite:
         existing = pd.read_feather(out_path)
-        return (sample_id, True, "", ["reused existing result"],
-                len(existing), int(existing["IS_MAE"].sum()))
+        return (
+            sample_id,
+            True,
+            "",
+            ["reused existing result"],
+            len(existing),
+            int(existing["IS_MAE"].sum()),
+        )
 
     log = open(log_path, "w")
 
@@ -1554,8 +1775,10 @@ def run_ase_one(row, out_root, fasta_references, overwrite, min_depth, min_mapq,
         if found_style == "unknown":
             return sample_id, False, "could not determine the VCF's contig naming", notes, 0, 0
         if found_style != target_style:
-            notes.append(f"VCF uses {found_style} contig naming but the BAM uses "
-                         f"{target_style}; a renamed copy was written to {tmp_dir}")
+            notes.append(
+                f"VCF uses {found_style} contig naming but the BAM uses "
+                f"{target_style}; a renamed copy was written to {tmp_dir}"
+            )
             vcf_in, _ = rename_vcf_contigs(vcf_in, target_style, tmp_dir)
         else:
             ok, detail = ensure_vcf_index(vcf_in)
@@ -1565,13 +1788,26 @@ def run_ase_one(row, out_root, fasta_references, overwrite, min_depth, min_mapq,
         if is_gvcf(vcf_in):
             notes.append("input is a gVCF; genotyped before use")
             genotyped = tmp_dir / "genotyped.vcf.gz"
-            step = ["gatk", "GenotypeGVCFs", "-R", str(ref), "-V", str(vcf_in),
-                    "-O", str(genotyped)]
+            step = [
+                "gatk",
+                "GenotypeGVCFs",
+                "-R",
+                str(ref),
+                "-V",
+                str(vcf_in),
+                "-O",
+                str(genotyped),
+            ]
             result = run_cmd_streamed(step, log, timeout)
             if result.returncode != 0:
-                return (sample_id, False,
-                        f"GenotypeGVCFs failed: {result.stderr.strip()[-200:]}",
-                        notes, 0, 0)
+                return (
+                    sample_id,
+                    False,
+                    f"GenotypeGVCFs failed: {result.stderr.strip()[-200:]}",
+                    notes,
+                    0,
+                    0,
+                )
             vcf_in = genotyped
 
         samples = vcf_samples(vcf_in)
@@ -1582,47 +1818,93 @@ def run_ase_one(row, out_root, fasta_references, overwrite, min_depth, min_mapq,
         else:
             # A joint-called family VCF is common in rare disease, and taking
             # the first column would silently use a parent's genotypes.
-            matches = ([s for s in samples if s == sample_id]
-                       or [s for s in samples if s in sample_id or sample_id in s])
+            matches = [s for s in samples if s == sample_id] or [
+                s for s in samples if s in sample_id or sample_id in s
+            ]
             if len(matches) != 1:
-                return (sample_id, False,
-                        f"the VCF holds {len(samples)} samples {samples} and none "
-                        f"uniquely matches {sample_id}; a single-sample VCF or a "
-                        f"matching sample name is required", notes, 0, 0)
+                return (
+                    sample_id,
+                    False,
+                    f"the VCF holds {len(samples)} samples {samples} and none "
+                    f"uniquely matches {sample_id}; a single-sample VCF or a "
+                    f"matching sample name is required",
+                    notes,
+                    0,
+                    0,
+                )
             vcf_sample = matches[0]
             notes.append(f"multi-sample VCF; using genotypes for {vcf_sample}")
 
         intervals = [arg for chrom in main_chroms(target_style) for arg in ("-L", chrom)]
         het_vcf = tmp_dir / "hets.vcf.gz"
-        step = ["gatk", "SelectVariants", "-R", str(ref), "-V", str(vcf_in),
-                "-O", str(het_vcf), "--select-type-to-include", "SNP",
-                "--restrict-alleles-to", "BIALLELIC", "--exclude-filtered",
-                "-sn", vcf_sample,
-                "-select", f"vc.getGenotype('{vcf_sample}').isHet()"] + intervals
-        
+        step = [
+            "gatk",
+            "SelectVariants",
+            "-R",
+            str(ref),
+            "-V",
+            str(vcf_in),
+            "-O",
+            str(het_vcf),
+            "--select-type-to-include",
+            "SNP",
+            "--restrict-alleles-to",
+            "BIALLELIC",
+            "--exclude-filtered",
+            "-sn",
+            vcf_sample,
+            "-select",
+            f"vc.getGenotype('{vcf_sample}').isHet()",
+        ] + intervals
+
         result = run_cmd_streamed(step, log, timeout)
         if result.returncode != 0:
-            return (sample_id, False,
-                    f"SelectVariants failed: {result.stderr.strip()[-200:]}",
-                    notes, 0, 0)
+            return (
+                sample_id,
+                False,
+                f"SelectVariants failed: {result.stderr.strip()[-200:]}",
+                notes,
+                0,
+                0,
+            )
 
-        step = ["gatk", "ASEReadCounter", "-R", str(ref), "-I", bam,
-                "-V", str(het_vcf), "-O", str(counts_path),
-                "-L", str(het_vcf),
-                "--max-depth-per-sample", str(max_depth),
-                "--min-mapping-quality", str(min_mapq),
-                "--min-base-quality", str(min_baseq),
-                "--min-depth-of-non-filtered-base", str(min_depth),
-                "--output-format", "TABLE"]
-        
+        step = [
+            "gatk",
+            "ASEReadCounter",
+            "-R",
+            str(ref),
+            "-I",
+            bam,
+            "-V",
+            str(het_vcf),
+            "-O",
+            str(counts_path),
+            "-L",
+            str(het_vcf),
+            "--max-depth-per-sample",
+            str(max_depth),
+            "--min-mapping-quality",
+            str(min_mapq),
+            "--min-base-quality",
+            str(min_baseq),
+            "--min-depth-of-non-filtered-base",
+            str(min_depth),
+            "--output-format",
+            "TABLE",
+        ]
+
         result = run_cmd_streamed(step, log, timeout)
         if result.returncode != 0:
-            return (sample_id, False,
-                    f"ASEReadCounter failed: {result.stderr.strip()[-200:]}",
-                    notes, 0, 0)
+            return (
+                sample_id,
+                False,
+                f"ASEReadCounter failed: {result.stderr.strip()[-200:]}",
+                notes,
+                0,
+                0,
+            )
 
-        table, n_mae = compute_mae(counts_path, sample_id, min_depth,
-                                   ratio_thr, fdr_alpha)
+        table, n_mae = compute_mae(counts_path, sample_id, min_depth, ratio_thr, fdr_alpha)
         table.to_feather(out_path)
         shutil.rmtree(tmp_dir, ignore_errors=True)
         return sample_id, True, "", notes, len(table), n_mae
@@ -1639,12 +1921,28 @@ def run_ase_one(row, out_root, fasta_references, overwrite, min_depth, min_mapq,
 # PrepareRNAEvidence
 # ---------------------------------------------------------------------------
 
+
 def prepare_splicing(table):
-    cols = ["sampleID", "seqnames", "start", "end", "strand", "hgnc_symbol",
-            "pvaluesBetaBinomial_jaccard", "psi5", "psi3",
-            "rawOtherCounts_psi5", "rawOtherCounts_psi3", "rawCountsJnonsplit",
-            "jaccard", "rawOtherCounts_jaccard", "delta_jaccard",
-            "delta_psi5", "delta_psi3", "predictedMeans_jaccard"]
+    cols = [
+        "sampleID",
+        "seqnames",
+        "start",
+        "end",
+        "strand",
+        "hgnc_symbol",
+        "pvaluesBetaBinomial_jaccard",
+        "psi5",
+        "psi3",
+        "rawOtherCounts_psi5",
+        "rawOtherCounts_psi3",
+        "rawCountsJnonsplit",
+        "jaccard",
+        "rawOtherCounts_jaccard",
+        "delta_jaccard",
+        "delta_psi5",
+        "delta_psi3",
+        "predictedMeans_jaccard",
+    ]
     missing = [c for c in cols if c not in table.columns]
     if missing:
         raise ValueError(f"splicing table is missing column(s) {missing}")
@@ -1683,18 +1981,42 @@ def prepare_ase(table):
 
     table = table.copy()
     chrom = table["CHROM"].astype(str)
-    keep = (chrom.str.match(r"^chr([1-9]|1[0-9]|2[0-2]|X|Y)$", case=False, na=False)
-            | chrom.str.match(r"^([1-9]|1[0-9]|2[0-4])$", na=False))
+    keep = chrom.str.match(
+        r"^chr([1-9]|1[0-9]|2[0-2]|X|Y)$", case=False, na=False
+    ) | chrom.str.match(r"^([1-9]|1[0-9]|2[0-4])$", na=False)
     table = table.loc[keep].copy()
 
-    table["CHROM"] = (table["CHROM"].astype(str)
-                      .str.replace(r"^chr", "", regex=True, case=False)
-                      .replace({"X": "23", "x": "23", "Y": "24", "y": "24"}))
-    table["varId"] = (table["CHROM"].astype(str) + "_" + table["POS"].astype(str)
-                      + "_" + table["REF"].astype(str) + "_" + table["ALT"].astype(str))
+    table["CHROM"] = (
+        table["CHROM"]
+        .astype(str)
+        .str.replace(r"^chr", "", regex=True, case=False)
+        .replace({"X": "23", "x": "23", "Y": "24", "y": "24"})
+    )
+    table["varId"] = (
+        table["CHROM"].astype(str)
+        + "_"
+        + table["POS"].astype(str)
+        + "_"
+        + table["REF"].astype(str)
+        + "_"
+        + table["ALT"].astype(str)
+    )
 
-    cols = ["sampleID", "varId", "CHROM", "POS", "REF", "ALT", "REF_COUNT",
-            "ALT_COUNT", "TOTAL_COUNT", "ALT_RATIO", "PVAL", "QVAL", "IS_MAE"]
+    cols = [
+        "sampleID",
+        "varId",
+        "CHROM",
+        "POS",
+        "REF",
+        "ALT",
+        "REF_COUNT",
+        "ALT_COUNT",
+        "TOTAL_COUNT",
+        "ALT_RATIO",
+        "PVAL",
+        "QVAL",
+        "IS_MAE",
+    ]
     return table[[c for c in cols if c in table.columns]]
 
 
@@ -1711,8 +2033,7 @@ def prepare_one(sample_id, sources, roots, overwrite):
     fit and belong to the analysis that produced them, while ASE is the same
     table whoever asked for it.
     """
-    reshape = {"splicing": prepare_splicing, "expression": prepare_expression,
-               "ase": prepare_ase}
+    reshape = {"splicing": prepare_splicing, "expression": prepare_expression, "ase": prepare_ase}
     kinds = rna_kinds()
     written, absent = {}, []
     try:
