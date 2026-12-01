@@ -1,6 +1,7 @@
 ## UPDATE
 #     Changes made by Chaozhong noted as #CL
 
+import pandas as pd
 from annotation.variant_models import *  # noqa: F403
 
 

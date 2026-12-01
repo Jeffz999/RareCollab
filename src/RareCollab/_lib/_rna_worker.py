@@ -24,6 +24,7 @@ import pandas as pd
 from scipy.stats import binomtest
 from tqdm import tqdm
 
+from ._analysis import DEFAULT_ANALYSIS, analysis_subdir, row_analysis  # noqa: F401 (Features)
 from ._cpu import get_available_cpus
 
 # ---------------------------------------------------------------------------
