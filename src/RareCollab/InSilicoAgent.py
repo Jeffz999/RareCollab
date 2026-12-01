@@ -7,10 +7,10 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import requests
 from tqdm import tqdm
 
 from ._lib import _evidence_labels as _labels
+from ._lib._llm import generate
 
 
 def agg_worst_value(col: str, s: pd.Series, fathmm_mode: str) -> float:
@@ -159,9 +159,7 @@ def ShowPrompt():
 
 
 def insilico_llm_one(
-    model_name,
-    ollama_url,
-    temperature,
+    llm_config,
     llm_res_dir,
     identifier,
     varId,
@@ -218,16 +216,7 @@ def insilico_llm_one(
     if have_answer:
         return 1
 
-    payload = {
-        "model": model_name,
-        "prompt": prompt_text,
-        "stream": False,
-        "options": {"temperature": float(temperature)},
-    }
-    r = requests.post(f"{ollama_url.rstrip('/')}/api/generate", json=payload, timeout=600)
-    r.raise_for_status()
-    data = r.json()
-    llm_output = data.get("response", "").strip()
+    llm_output = generate(prompt_text, llm_config)
     obj = json.loads(llm_output)
 
     conclusion = obj.get("Conclusion", "Weak")
@@ -400,9 +389,7 @@ def RunAgent(samplesheet, work_dir, llm_config, overwrite=False):
         futures = [
             ex.submit(
                 insilico_llm_one,
-                llm_config["model_name"],
-                llm_config["ollama_url"],
-                llm_config["temperature"],
+                llm_config,
                 llm_res_dir,
                 row.identifier,
                 row.varId,
