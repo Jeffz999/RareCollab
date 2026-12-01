@@ -38,9 +38,11 @@ _WORKER_RESOURCES = None
 def _init_worker(references):
     """ProcessPoolExecutor initializer: build per-worker resources once."""
     global _WORKER_RESOURCES
+    hpo_resources = prepare_hpo_resources(references)
     _WORKER_RESOURCES = {
         "references": references,
-        "hpo_resources": prepare_hpo_resources(references),
+        "hpo_resources": hpo_resources,
+        "hpo_sim_tables": prepare_hpo_sim_tables(references, hpo_resources["hpo_ontology"]),
     }
 
 
@@ -53,6 +55,7 @@ def _hpo_sim_worker_run(hpo_path, sample_id, work_dir, overwrite):
         work_dir,
         res["references"],
         res["hpo_resources"],
+        res["hpo_sim_tables"],
         overwrite,
     )
 
@@ -169,6 +172,78 @@ def prepare_hpo_resources(references):
     }
 
 
+def prepare_hpo_sim_tables(references, hpo_ontology):
+    """
+    Load and group the patient-independent HGMD / OMIM / genemap2 tables once
+    per worker, so HPO_SIM only scores them per sample.
+
+    Returns a dict with:
+        hgmd_grouped: DataFrame [acc_num, phen_id, gene_sym, HPO], or None when
+            the HGMD table is empty
+        omim_grouped: DataFrame [OMIM_ID, Disease_Name, HPO, HPO_list, HPO_term]
+        genemap2_uniq: DataFrame [Pheno_ID, Approved_Gene_Symbol,
+            Ensembl_Gene_ID, Entrez_Gene_ID]
+
+    The frames are shared across samples: callers must .copy() before mutating.
+    """
+    omim_refs = references.omim
+
+    hgmd_df = pd.read_csv(omim_refs.omim_hgmd_phen, sep="\t")
+    if len(hgmd_df) == 0:
+        hgmd_grouped = None
+    else:
+        hgmd_df = hgmd_df.dropna(subset=["hpo_id"])
+        hgmd_df["hpo_id"] = hgmd_df["hpo_id"].astype(str)
+        hgmd_grouped = (
+            hgmd_df.groupby(["acc_num", "phen_id", "gene_sym"], dropna=False)["hpo_id"]
+            .agg(" ".join)
+            .reset_index()
+            .rename(columns={"hpo_id": "HPO"})
+        )
+
+    omim_hpo = pd.read_csv(
+        omim_refs.omim_pheno,
+        sep="\t",
+        comment="#",
+        quotechar='"',
+        on_bad_lines="skip",
+    )
+    omim_hpo = (
+        omim_hpo[["OMIM_ID", "DiseaseName", "HPO_ID"]]
+        .rename(columns={"DiseaseName": "Disease_Name", "HPO_ID": "HPO_ID"})
+        .drop_duplicates()
+    )
+    omim_hpo["HPO_ID"] = omim_hpo["HPO_ID"].astype(str)
+    omim_grouped = (
+        omim_hpo.groupby(["OMIM_ID", "Disease_Name"], dropna=False)["HPO_ID"]
+        .agg(" ".join)
+        .reset_index()
+        .rename(columns={"HPO_ID": "HPO"})
+    )
+    omim_grouped["HPO_list"] = omim_grouped["HPO"].str.split(" ")
+
+    def _terms_to_names(term_list):
+        names = []
+        for t in term_list:
+            if t in hpo_ontology:
+                names.append(hpo_ontology[t].name)
+        return "|".join(names)
+
+    omim_grouped["HPO_term"] = omim_grouped["HPO_list"].apply(_terms_to_names)
+
+    rds_data = pyreadr.read_r(str(omim_refs.omim_genemap2))
+    genemap2 = next(iter(rds_data.values()))
+    genemap2_uniq = genemap2[
+        ["Pheno_ID", "Approved_Gene_Symbol", "Ensembl_Gene_ID", "Entrez_Gene_ID"]
+    ].drop_duplicates()
+
+    return {
+        "hgmd_grouped": hgmd_grouped,
+        "omim_grouped": omim_grouped,
+        "genemap2_uniq": genemap2_uniq,
+    }
+
+
 def hpo_sim_outputs(sample_id, work_dir):
     """
     Where HPO_SIM's two outputs land for one sample: (hgmd_sim, omim_sim).
@@ -180,7 +255,9 @@ def hpo_sim_outputs(sample_id, work_dir):
     return sample_dir / f"{sample_id}-cz", sample_dir / f"{sample_id}-dx"
 
 
-def HPO_SIM(hpo_path, sample_id, work_dir, references, hpo_resources, overwrite=True):
+def HPO_SIM(
+    hpo_path, sample_id, work_dir, references, hpo_resources, hpo_sim_tables, overwrite=True
+):
     """
     Compute HPO similarity scores between the patient's HPO terms and:
         - HGMD gene phenotypes (output: <sample_id>-cz)
@@ -203,9 +280,6 @@ def HPO_SIM(hpo_path, sample_id, work_dir, references, hpo_resources, overwrite=
         if output_cz.exists() and output_dx.exists():
             return output_cz, output_dx
 
-    omim_refs = references.omim
-    hpo_ontology = hpo_resources["hpo_ontology"]
-
     # ---- Load patient HPO terms ----
     with open(hpo_path) as f:
         patient_hpo = [line.strip().split("\t")[0] for line in f if line.strip()]
@@ -216,20 +290,13 @@ def HPO_SIM(hpo_path, sample_id, work_dir, references, hpo_resources, overwrite=
     # ============================================================
     # PART 1: HGMD gene-phenotype similarity -> <sample_id>-cz
     # ============================================================
-    hgmd_df = pd.read_csv(omim_refs.omim_hgmd_phen, sep="\t")
+    hgmd_grouped = hpo_sim_tables["hgmd_grouped"]
 
-    if len(hgmd_df) == 0:
+    if hgmd_grouped is None:
         empty_cols = ["acc_num", "phen_id", "gene_sym", "HPO", "HPO_list", "Similarity_Score"]
         pd.DataFrame(columns=empty_cols).to_csv(output_cz, sep="\t", index=False)
     else:
-        hgmd_df = hgmd_df.dropna(subset=["hpo_id"])
-
-        grouped_hgmd = (
-            hgmd_df.groupby(["acc_num", "phen_id", "gene_sym"], dropna=False)["hpo_id"]
-            .apply(lambda s: " ".join(s.astype(str)))
-            .reset_index()
-            .rename(columns={"hpo_id": "HPO"})
-        )
+        grouped_hgmd = hgmd_grouped.copy()
         grouped_hgmd["HPO_list"] = grouped_hgmd["HPO"].str.split(" ")
 
         sim_scores = _lin_similarity_matrix(
@@ -245,26 +312,7 @@ def HPO_SIM(hpo_path, sample_id, work_dir, references, hpo_resources, overwrite=
     # ============================================================
     # PART 2: OMIM disease similarity -> <sample_id>-dx
     # ============================================================
-    omim_hpo = pd.read_csv(
-        omim_refs.omim_pheno,
-        sep="\t",
-        comment="#",
-        quotechar='"',
-        on_bad_lines="skip",
-    )
-    omim_hpo = (
-        omim_hpo[["OMIM_ID", "DiseaseName", "HPO_ID"]]
-        .rename(columns={"DiseaseName": "Disease_Name", "HPO_ID": "HPO_ID"})
-        .drop_duplicates()
-    )
-
-    grouped_omim = (
-        omim_hpo.groupby(["OMIM_ID", "Disease_Name"], dropna=False)["HPO_ID"]
-        .apply(lambda s: " ".join(s.astype(str)))
-        .reset_index()
-        .rename(columns={"HPO_ID": "HPO"})
-    )
-    grouped_omim["HPO_list"] = grouped_omim["HPO"].str.split(" ")
+    grouped_omim = hpo_sim_tables["omim_grouped"].copy()
 
     sim_scores = _lin_similarity_matrix(
         patient_hpo,
@@ -273,22 +321,8 @@ def HPO_SIM(hpo_path, sample_id, work_dir, references, hpo_resources, overwrite=
     )
     grouped_omim["Similarity_Score"] = sim_scores
 
-    def _terms_to_names(term_list):
-        names = []
-        for t in term_list:
-            if t in hpo_ontology:
-                names.append(hpo_ontology[t].name)
-        return "|".join(names)
-
-    grouped_omim["HPO_term"] = grouped_omim["HPO_list"].apply(_terms_to_names)
-
     # ---- Merge with OMIM genemap2 to attach gene info ----
-    rds_data = pyreadr.read_r(str(omim_refs.omim_genemap2))
-    genemap2 = next(iter(rds_data.values()))
-
-    genemap2_uniq = genemap2[
-        ["Pheno_ID", "Approved_Gene_Symbol", "Ensembl_Gene_ID", "Entrez_Gene_ID"]
-    ].drop_duplicates()
+    genemap2_uniq = hpo_sim_tables["genemap2_uniq"]
 
     omim_with_gene = pd.merge(
         genemap2_uniq,
