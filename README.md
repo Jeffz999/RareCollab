@@ -58,16 +58,16 @@ Follow the on-screen instructions to install any missing tools into your target 
 
 ```python
 # Path to the reference data dependencies you downloaded
-ref_dir = '/path/RareCollab-data-dependencies-1.0'
+ref_dir = "/path/RareCollab-data-dependencies-1.0"
 
 # Path to your working folder (will be created if it does not exist)
-work_dir = '/path/work'
+work_dir = "/path/work"
 
-#Path to save the final results (will be created if it does not exist)
-output_path = '/path/output'
+# Path to save the final results (will be created if it does not exist)
+output_path = "/path/output"
 
 # Reference genome build: 'hg38' or 'hg19'
-ref_ver = 'hg38'
+ref_ver = "hg38"
 ```
 
 ### 1.3 Prepare the references and container images
@@ -94,11 +94,21 @@ Each call returns a handle (`references`, `fasta_references`, `singularity_image
 
 `PrepareSingularityImages` pulls two images into `<ref_dir>/singularity_cache`: VEP, and llama.cpp's `llama-server` (CUDA build, from `ghcr.io`) for the LLM server. The first run downloads several gigabytes and converts them to `.sif`, which takes a few minutes; later runs reuse the files. Doing it here means a GPU job never has to reach a container registry itself — on many clusters the compute nodes cannot.
 
+Then download the LLM weights on a login node that has internet (the compute nodes may not), into `ref_dir` rather than `$HOME`, which has a quota:
+
+```python
+llm_model = RareCollab.Setup.DownloadLLMModel(f"{ref_dir}/llm")
+```
+
+The file is 17.6 GB and resumable. It is the repo's `Mainline_Support` GGUF, because the root file uses Unsloth's looped layout that mainline llama.cpp cannot load. Step 4.1 uses `llm_model`.
+
 ### 1.4 Load the samplesheet
 
 ```python
 # Load the samplesheet and validate its configuration
-samplesheet = RareCollab.Setup.LoadSamplesheet(csv_path='/path/samplesheet.csv', fulfill_empty_hpo=False)
+samplesheet = RareCollab.Setup.LoadSamplesheet(
+    csv_path="/path/samplesheet.csv", fulfill_empty_hpo=False
+)
 ```
 
 The samplesheet is a **CSV** with three required columns: `sampleID`, `vcf_path`, `hpo_path`.
@@ -246,8 +256,8 @@ fittable.
 
 ```python
 rna_background = RareCollab.Setup.LoadRNABackground(
-    csv_path='/path/.../BackgroundRNA.csv',
-    existing_sample_ids=samplesheet['sampleID'],
+    csv_path="/path/.../BackgroundRNA.csv",
+    existing_sample_ids=samplesheet["sampleID"],
 )
 ```
 
@@ -271,9 +281,9 @@ The returned table is an ordinary DataFrame, so a background sample that turns
 out to be unusable can be removed before it reaches the models:
 
 ```python
-rna_background = rna_background[
-    rna_background["sampleID"] != "<sample to drop>"
-].reset_index(drop=True)
+rna_background = rna_background[rna_background["sampleID"] != "<sample to drop>"].reset_index(
+    drop=True
+)
 ```
 
 </details>
@@ -396,7 +406,9 @@ rna_evidence = RareCollab.Features.PrepareRNAEvidence(
 )
 
 samplesheet = RareCollab.Features.MergeRNAEvidence(
-    samplesheet, rna_evidence, work_path=work_dir,
+    samplesheet,
+    rna_evidence,
+    work_path=work_dir,
 )
 ```
 
@@ -426,11 +438,11 @@ import pandas as pd
 controls = rna_cohort[rna_cohort["sample_type"] == "control"]
 
 cohort_a = pd.concat(
-    [rna_cohort[rna_cohort["sampleID"] == "<case A>"], controls],
-    ignore_index=True)
+    [rna_cohort[rna_cohort["sampleID"] == "<case A>"], controls], ignore_index=True
+)
 cohort_b = pd.concat(
-    [rna_cohort[rna_cohort["sampleID"] == "<case B>"], controls],
-    ignore_index=True)
+    [rna_cohort[rna_cohort["sampleID"] == "<case B>"], controls], ignore_index=True
+)
 ```
 
 Run the cohort methods on each, naming the analysis:
@@ -438,26 +450,36 @@ Run the cohort methods on each, naming the analysis:
 ```python
 for cohort, name in ((cohort_a, "case_a"), (cohort_b, "case_b")):
     cohort = RareCollab.Features.RunFRASER(
-        rna_cohort=cohort, work_path=work_dir, references=references,
-        analysis_name=name, count_workers=12, fit_threads=32)
+        rna_cohort=cohort,
+        work_path=work_dir,
+        references=references,
+        analysis_name=name,
+        count_workers=12,
+        fit_threads=32,
+    )
     cohort = RareCollab.Features.RunOutrider(
-        rna_cohort=cohort, work_path=work_dir, references=references,
-        analysis_name=name, n_threads=32)
+        rna_cohort=cohort,
+        work_path=work_dir,
+        references=references,
+        analysis_name=name,
+        n_threads=32,
+    )
 ```
 
 Prepare each separately, then merge them all in one call:
 
 ```python
 evidence_a = RareCollab.Features.PrepareRNAEvidence(
-    rna_cohort=cohort_a, samplesheet=samplesheet,
-    work_path=work_dir, analysis_name="case_a")
+    rna_cohort=cohort_a, samplesheet=samplesheet, work_path=work_dir, analysis_name="case_a"
+)
 
 evidence_b = RareCollab.Features.PrepareRNAEvidence(
-    rna_cohort=cohort_b, samplesheet=samplesheet,
-    work_path=work_dir, analysis_name="case_b")
+    rna_cohort=cohort_b, samplesheet=samplesheet, work_path=work_dir, analysis_name="case_b"
+)
 
 samplesheet = RareCollab.Features.MergeRNAEvidence(
-    samplesheet, evidence_a, evidence_b, work_path=work_dir)
+    samplesheet, evidence_a, evidence_b, work_path=work_dir
+)
 ```
 
 The merged samplesheet holds **one row per (patient, analysis)**. A patient who
@@ -519,12 +541,13 @@ available on that machine instead.
 
 ```python
 server = RareCollab.Setup.LaunchLLMServer(
+    llm_model,
     partition="partition",
+    container=singularity_images.llm,
     nodelist="node",
     mem="64G",
     port=12321,
     num_parallel=2,
-    model_name="unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
     job_name="llm_server",
     log_dir=work_dir,
     cpus_per_task=1,
@@ -543,10 +566,12 @@ server = RareCollab.Setup.LaunchLLMServer(
 | `nodelist` | *str* | A specific node to run on. Leave it unset to let SLURM pick any node in the partition — pinning to one node means queueing behind whoever is already using it. |
 | `port` | *int* | The port the server listens on. Change it if the default is already taken on that node. |
 | `num_parallel` | *int* | How many requests the model serves concurrently. **This is the throughput dial**: it sets `--parallel` on `llama-server` and is also returned in `llm_config`, where the agents use it as their worker count. Each extra slot costs a little GPU memory for its KV cache, and the server's total context is `ctx_per_slot × num_parallel`. |
-| `model_name` | *str* | The Hugging Face GGUF to serve, as `repo:quant` (default `unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL`). Downloaded on first launch into `$LLAMA_CACHE` (default `~/.cache/llama.cpp`); the 17.6 GB file takes a while. |
+| `model_path` | *str or Path* | The GGUF file from `DownloadLLMModel` (Step 1.3). Required. Its directory is bound into the container, so the compute node needs no internet. |
+| `container` | *str or Path* | The image to run: pass `singularity_images.llm` so the node never pulls. `None` uses the `docker://` URI, which the node must be able to reach. |
+| `model_name` | *str* | Name the server reports for the model (default `unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL`); keep it equal to `llm_config`'s. |
 | `job_name` | *str* | SLURM job name, also used for the log filename. |
 | `log_dir` | *str* | Where to write `<job_name>.log`. The server's own output goes here, and it is the first place to look if startup fails. |
-| `timeout_seconds` | *int* | How long to wait for the job to start **and** for the model to become ready. Raise it on a busy queue, or when the model has not been downloaded on that node before. |
+| `timeout_seconds` | *int* | How long to wait for the job to start **and** for the model to become ready. Raise it on a busy queue. If the job dies after starting, the call raises at once with the SLURM state and the end of the log instead of waiting this out. |
 | `mem` | *str* | SLURM system-memory request, for example `"64G"`. This is **CPU RAM, not GPU VRAM** — model weights live in GPU memory, which is fixed by the card. |
 | `cpus_per_task` | *int* | CPU cores allocated to the server process. |
 | `ctx_per_slot` | *int* | Context tokens per parallel slot. Default `32768`. |
@@ -563,12 +588,12 @@ server later, and to stop it.
 <details>
 <summary>Option B — on a machine with its own GPU</summary>
 
-No SLURM needed. This starts `llama-server` on the machine running the notebook, which
-downloads the model if it is missing, and waits until it answers:
+No SLURM needed. This starts `llama-server` on the machine running the notebook,
+serving the GGUF downloaded in Step 1.3, and waits until it answers:
 
 ```python
 server = RareCollab.Setup.LaunchLocalLLMServer(
-    model_name="unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
+    llm_model,
     num_parallel=2,
     log_dir=work_dir,
 )
@@ -579,7 +604,7 @@ usually cannot install one, but you can run the same image SLURM would:
 
 ```python
 server = RareCollab.Setup.LaunchLocalLLMServer(
-    model_name="unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
+    llm_model,
     port=12321,
     num_parallel=2,
     log_dir=work_dir,
@@ -602,11 +627,12 @@ server is started detached, so it survives a kernel restart.
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `model_name` | *str* | The GGUF to serve, as `repo:quant`. Downloaded on first start. |
+| `model_path` | *str or Path* | The GGUF file from `DownloadLLMModel`. Required; must exist when a server is started. |
+| `model_name` | *str* | Name the server reports for the model (default `unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL`); keep it equal to `llm_config`'s. |
 | `port` | *int* | The port to serve on. |
 | `num_parallel` | *int* | Requests served at once. Match the agents' `num_parallel`. Each slot gets `ctx_per_slot` tokens of KV cache. |
 | `log_dir` | *str* | Where `llama-server.log` goes. The working directory if empty. |
-| `timeout_seconds` | *int* | Covers startup and the first model download together. |
+| `timeout_seconds` | *int* | Covers startup and loading the model. |
 | `ctx_per_slot` | *int* | Context tokens per parallel slot. Default `32768`. |
 | `host` | *str* | `127.0.0.1` keeps the server off the network. Use `0.0.0.0` only to reach it from another machine, and only on a trusted one — `llama-server` has no authentication by default. |
 | `container` | *str or Path* | Run `llama-server` from this image rather than from a binary on `PATH`: `singularity_images.llm`, or `Setup.LLAMACPP_CONTAINER` for the `docker://` URI. `None` uses the host's own `llama-server`. |
@@ -712,8 +738,8 @@ and literature agents. If you don't have them, set both to `None`.
 ```python
 # NCBI credentials — used by the database and literature agents.
 # If you don't have them, set both to None (queries may then be rate-limited).
-NCBI_EMAIL = "your_ncbi@email.com"   # or None
-NCBI_KEY   = "your-api-key"          # or None
+NCBI_EMAIL = "your_ncbi@email.com"  # or None
+NCBI_KEY = "your-api-key"  # or None
 
 # Database agent: query external databases for each candidate (uses NCBI)
 samplesheet = RareCollab.DatabaseAgent.RunAgent(
@@ -811,7 +837,7 @@ re-run of anything upstream:
 ```python
 # Load the relatives and check them against the samplesheet
 trio_sheet = RareCollab.Setup.LoadTrioSheet(
-    csv_path='/path/TrioInfo_samplesheet.csv',
+    csv_path="/path/TrioInfo_samplesheet.csv",
     samplesheet=samplesheet,
 )
 ```

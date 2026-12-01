@@ -2,6 +2,7 @@
 
 import os
 import random
+import shutil
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -215,6 +216,14 @@ def MoE(
 
     MODEL_PATH = references.rarecollab.moe_model
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"MoE device: {device}")
+    if device == "cpu" and shutil.which("nvidia-smi"):
+        print(
+            "WARNING: an NVIDIA GPU is present but torch cannot see it, so MoE runs on CPU. "
+            "A CUDA 13 torch wheel needs NVIDIA driver >= 580. CPU results will differ "
+            "from GPU fp16 runs.",
+            flush=True,
+        )
 
     set_seed(RANDOM_SEED)
 

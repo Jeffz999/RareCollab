@@ -93,6 +93,8 @@ def test_local_launch_reuses_loading_server(stub, monkeypatch):
 
     monkeypatch.setattr(Setup.subprocess, "Popen", no_popen)
     port = int(stub["url"].rsplit(":", 1)[1])
-    info = Setup.LaunchLocalLLMServer(model_name="m", port=port, timeout_seconds=30)
+    info = Setup.LaunchLocalLLMServer(
+        "/no/such/model.gguf", model_name="m", port=port, timeout_seconds=30
+    )
     assert info["reused"] is True
     assert stub["loading"] == 0

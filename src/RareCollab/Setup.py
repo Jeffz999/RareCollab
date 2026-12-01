@@ -1173,12 +1173,22 @@ def LoadTrioSheet(csv_path, samplesheet):
 LLAMACPP_CONTAINER = "docker://ghcr.io/ggml-org/llama.cpp:server-cuda-b12888"
 
 
-def _llama_server_args(binary, model_name, host, port, num_parallel, ctx_per_slot):
+def _require_model(model_path):
+    path = Path(model_path).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"No model file at {path}. Fetch it on a login node with "
+            f"Setup.DownloadLLMModel(model_dir)."
+        )
+    return path
+
+
+def _llama_server_args(binary, model_path, model_name, host, port, num_parallel, ctx_per_slot):
     """llama-server command line; --jinja routes reasoning to reasoning_content."""
     return [
         binary,
-        "-hf",
-        model_name,
+        "-m",
+        str(model_path),
         "--alias",
         model_name,
         "--host",
@@ -1192,9 +1202,70 @@ def _llama_server_args(binary, model_name, host, port, num_parallel, ctx_per_slo
         "-ngl",
         "999",
         "--jinja",
-        # -hf also fetches the repo's vision projector (mmproj) by default; text-only here.
-        "--no-mmproj",
     ]
+
+
+def DownloadLLMModel(
+    model_dir,
+    repo="unsloth/Inkling-2-Mini-GGUF",
+    filename="Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file",
+    endpoint="https://huggingface.co",
+):
+    """
+    Download the Inkling-2-Mini GGUF (17.6 GB) into `model_dir`; return its path.
+
+    Run this on a login node that has internet, with `model_dir` on scratch or
+    under `ref_dir`, not $HOME (quota). Compute nodes then read the file
+    without any network.
+
+    The default is the `Mainline_Support` file: the repo's root GGUF uses
+    Unsloth's looped layout, which mainline llama.cpp cannot load. Hugging Face
+    stores it as `.gguf_file`; it is saved as `.gguf`.
+
+    A finished file of the right size is returned untouched. An interrupted
+    download resumes from `<name>.partial`.
+    """
+    from tqdm import tqdm
+
+    model_dir = Path(model_dir).expanduser()
+    model_dir.mkdir(parents=True, exist_ok=True)
+    name = Path(filename).name.removesuffix("_file")
+    final = model_dir / name
+    partial = final.with_name(name + ".partial")
+    url = f"{endpoint.rstrip('/')}/{repo}/resolve/main/{filename}"
+
+    # The Hub answers HEAD with a redirect that carries the file size; the CDN
+    # behind it need not support HEAD, so don't follow it.
+    head = requests.head(url, allow_redirects=False, timeout=60)
+    head.raise_for_status()
+    total = int(head.headers.get("X-Linked-Size") or head.headers["Content-Length"])
+    if final.is_file() and final.stat().st_size == total:
+        return final
+
+    have = partial.stat().st_size if partial.exists() else 0
+    headers = {"Range": f"bytes={have}-"} if have else {}
+    with requests.get(url, headers=headers, stream=True, timeout=60) as resp:
+        resp.raise_for_status()
+        if resp.status_code == 206:
+            mode = "ab"
+        else:
+            mode, have = "wb", 0
+        with (
+            open(partial, mode) as out,
+            tqdm(total=total, initial=have, unit="B", unit_scale=True, desc=name) as bar,
+        ):
+            for chunk in resp.iter_content(1 << 20):
+                out.write(chunk)
+                bar.update(len(chunk))
+
+    size = partial.stat().st_size
+    if size != total:
+        raise RuntimeError(
+            f"Download of {name} ended at {size} of {total} bytes; "
+            f"call DownloadLLMModel again to resume from {partial}."
+        )
+    os.replace(partial, final)
+    return final
 
 
 _LOGIN_ENV_CACHE = {}
@@ -1271,6 +1342,7 @@ def _container_exec(container_exec=None):
 
 
 def LaunchLLMServer(
+    model_path,
     partition="",
     nodelist=None,
     port=12321,
@@ -1283,17 +1355,26 @@ def LaunchLLMServer(
     cpus_per_task=4,
     gpus=1,
     ctx_per_slot=32768,
+    container=None,
 ):
     """
     Launch a llama.cpp LLM server via SLURM + Singularity, wait until ready,
     and return its connection information.
 
-    The first start downloads the GGUF into $LLAMA_CACHE (default
-    ~/.cache/llama.cpp, bound into the container via $HOME), which is why
-    timeout_seconds is generous.
+    The GGUF is read from `model_path` (fetch it first with DownloadLLMModel
+    on a login node); the compute node needs no internet. Its directory is
+    bound into the container.
 
     Parameters
     ----------
+    model_path:
+        The GGUF file. FileNotFoundError before submitting if it is missing.
+    container:
+        Image to run: pass singularity_images.llm (a .sif) so the compute node
+        never pulls. None uses LLAMACPP_CONTAINER, a docker:// URI that the
+        node must be able to reach.
+    model_name:
+        Name the server reports (--alias); the agents send it as `model`.
     mem:
         SLURM system-memory request, for example "64G".
         This is CPU RAM, not GPU VRAM.
@@ -1308,6 +1389,12 @@ def LaunchLLMServer(
     -------
     dict
         model_name, base_url, num_parallel, job_id, node, mem and gpus.
+
+    Raises
+    ------
+    RuntimeError
+        If the job leaves RUNNING before the server answers; the message has
+        the sacct state and the end of the job log.
     """
 
     # SLURM's client and Singularity both arrive through the module system on
@@ -1331,14 +1418,23 @@ def LaunchLLMServer(
         singularity_bin = None
     if singularity_bin is None:
         raise RuntimeError(
-            f"No apptainer or singularity in this environment or in a login "
-            f"shell; the batch script needs it to run {LLAMACPP_CONTAINER}."
+            "No apptainer or singularity in this environment or in a login "
+            "shell; the batch script needs it to run the llama.cpp container."
         )
+
+    model_path = _require_model(model_path)
+    container = str(container or LLAMACPP_CONTAINER)
 
     nodelist_line = f"#SBATCH --nodelist={nodelist}" if nodelist else ""
     server_args = shlex.join(
         _llama_server_args(
-            "/app/llama-server", model_name, "0.0.0.0", port, num_parallel, ctx_per_slot
+            "/app/llama-server",
+            model_path,
+            model_name,
+            "0.0.0.0",
+            port,
+            num_parallel,
+            ctx_per_slot,
         )
     )
 
@@ -1360,7 +1456,7 @@ set -euo pipefail
 # non-interactive bash, which never sources the profile that defines `module`.
 # The submitting process resolved this binary while it still had a shell to
 # ask.
-{singularity_bin} exec --nv {LLAMACPP_CONTAINER} {server_args}
+{singularity_bin} exec --nv --bind {shlex.quote(str(model_path.parent))} {container} {server_args}
 """
 
     # Generate temporary SLURM script
@@ -1436,11 +1532,37 @@ set -euo pipefail
             f"Check SLURM reason and log: {log_path}"
         )
 
-    # Wait for the server to load the model; /health is 503 until then.
+    # Wait for the server to load the model; /health is 503 until then. The job
+    # is checked every pass: a server that died (bad model, no GPU) would
+    # otherwise be waited on for the whole timeout.
     base_url = f"http://{node}:{port}"
     print(f"Waiting for llama.cpp server at {base_url} ...")
 
     while time.time() - start < timeout_seconds:
+        q = subprocess.run(
+            ["squeue", "-j", job_id, "-h", "-o", "%T"],
+            check=False,
+            text=True,
+            capture_output=True,
+            env=slurm_env,
+        )
+        if q.stdout.strip() != "RUNNING":
+            sacct = subprocess.run(
+                ["sacct", "-j", job_id, "--noheader", "--parsable2", "--format=State,ExitCode"],
+                check=False,
+                text=True,
+                capture_output=True,
+                env=slurm_env,
+            )
+            try:
+                tail = "\n".join(log_path.read_text(errors="replace").splitlines()[-20:])
+            except OSError:
+                tail = "(log not readable)"
+            raise RuntimeError(
+                f"SLURM job {job_id} stopped before the server became ready. "
+                f"sacct: {sacct.stdout.strip() or 'unavailable'}\n"
+                f"Last lines of {log_path}:\n{tail}"
+            )
         try:
             if requests.get(f"{base_url}/health", timeout=2).status_code == 200:
                 CheckLLMServer(base_url, model_name)
@@ -1466,6 +1588,7 @@ set -euo pipefail
 
 
 def LaunchLocalLLMServer(
+    model_path,
     model_name="unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
     port=12321,
     num_parallel=2,
@@ -1492,12 +1615,12 @@ def LaunchLocalLLMServer(
     than num_parallel suggests, that is the first thing to check.
 
     Args:
-        model_name: Hugging Face GGUF repo:quant, downloaded on first start
-            into $LLAMA_CACHE (default ~/.cache/llama.cpp).
+        model_path: the GGUF file, from Setup.DownloadLLMModel. Must exist when
+            a server is started; unused when a running server is adopted.
         port: port to serve on.
         num_parallel: requests served at once. Match the agents' num_parallel.
         log_dir: where llama-server.log goes. The working directory if empty.
-        timeout_seconds: covers startup and the first model download together.
+        timeout_seconds: covers startup and loading the model.
         host: 127.0.0.1 keeps the server off the network. Use 0.0.0.0 only to
             reach it from another machine, and only on a trusted one -
             llama-server has no authentication by default.
@@ -1529,24 +1652,31 @@ def LaunchLocalLLMServer(
         print(f"llama.cpp server already listening at {url}; reusing it")
         pid = None
     else:
+        model_path = _require_model(model_path)
         if container:
             exe = _container_exec(container_exec)
             # --nv only where there is a driver to bind: it fails outright on a
             # CPU-only host, and the message says nothing about GPUs.
             nv = ["--nv"] if shutil.which("nvidia-smi") else []
             args = _llama_server_args(
-                "/app/llama-server", model_name, host, port, num_parallel, ctx_per_slot
+                "/app/llama-server",
+                model_path,
+                model_name,
+                host,
+                port,
+                num_parallel,
+                ctx_per_slot,
             )
-            serve_cmd = [exe, "exec", *nv, container, *args]
+            serve_cmd = [exe, "exec", *nv, "--bind", str(model_path.parent), container, *args]
         else:
             if shutil.which("llama-server") is None:
                 raise RuntimeError(
                     f"llama-server is not on PATH and nothing answers at {url}. "
-                    f"Serve it from the image with container=Setup.LLAMACPP_CONTAINER, "
+                    f"Serve it from the image with container=singularity_images.llm, "
                     f"or pass base_url to Setup.LLMConfig if a server runs somewhere else."
                 )
             serve_cmd = _llama_server_args(
-                "llama-server", model_name, host, port, num_parallel, ctx_per_slot
+                "llama-server", model_path, model_name, host, port, num_parallel, ctx_per_slot
             )
 
         log_path.parent.mkdir(parents=True, exist_ok=True)
