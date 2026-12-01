@@ -191,6 +191,11 @@ def _add_c_nc(score_df, clin_c, clin_nc, hgmd_c, hgmd_nc):
     return merged
 
 
+def _strip_varid(varid):
+    """Cut each varId at its first "_E", then at its first "_-"."""
+    return varid.str.split("_E", n=1).str[0].str.split("_-", n=1).str[0]
+
+
 def join_phrank_output(scores_csv_path, sample_id, work_dir):
     """
     Where JOIN_PHRANK's output lands for one (sample, chromosome) task.
@@ -266,8 +271,7 @@ def JOIN_PHRANK(
     # Strip "_E" (transcript) and "_-" (intergenic) suffixes from varId
     # to match phrank's gene-level keys.
     # (AIM's generate_new_matrix_2.py does this).
-    merged["varId"] = merged["varId"].apply(lambda x: x.split("_E")[0])
-    merged["varId"] = merged["varId"].apply(lambda x: x.split("_-")[0])
+    merged["varId"] = _strip_varid(merged["varId"])
 
     # Join phrank score on geneEnsId
     phr = pd.read_csv(phrank_txt_path, sep="\t", names=["ENSG", "phrank"])
