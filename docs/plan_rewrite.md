@@ -16,8 +16,6 @@ The work is done when:
 - `just ci` passes on the box.
 - The user can check out two copies on the HPC (1× A100 80 GB, SLURM + Singularity, linux-64), the original `main` and `modernize`. The user runs both on the same samples, compares them with `scripts/compare_runs.py`, and pushes manually.
 
-Rust: recommendation only, gated on a profile (Step 10).
-
 ## Findings that drive decisions
 
 - **Superseded or blocked dependencies.** Checked 2026-12-01 against PyPI metadata, PyPI README text grepped for deprecat|supersed|unmaintained|archived|renamed|successor, GitHub `archived` flags, and web search:
@@ -64,7 +62,7 @@ flowchart LR
   S2 --> S6[6 HPO_SIM hoist]
   S2 --> S7[7 vectorize + bcftools pipe]
   S2 --> S8b[8b apptainer]
-  S3 & S5 & S6 & S7 & S8 & S8b --> H[HPC: H1-H4] --> S10[10 Rust decision]
+  S3 & S5 & S6 & S7 & S8 & S8b --> H[HPC: H0-H5]
 ```
 
 - Steps 3, 4, 5, 6 and 7 are independent. Run them as parallel subagents, one worktree each, after Step 2 lands.
@@ -391,7 +389,7 @@ Test `tests/test_hpo_sim_hoist.py`:
 
 ### Step 7 — Vectorize two per-variant string sweeps; pipe one bcftools step (unit `vectorize`)
 
-These are the only per-variant `.apply` sweeps that have a direct `.str` equivalent. The other `iterrows` loops are left alone: `scoring.py:36,64` and `annotation_pipeline.py:330` use helpers that mutate the row Series (they are Step 10 candidates); `Integration.py`, `Setup.py:719` and `_rna_worker.py:855` loop over tens of rows.
+These are the only per-variant `.apply` sweeps that have a direct `.str` equivalent. The other `iterrows` loops are left alone: `scoring.py:36,64` and `annotation_pipeline.py:330` use helpers that mutate the row Series; `Integration.py`, `Setup.py:719` and `_rna_worker.py:855` loop over tens of rows.
 
 - `_lib/_join_phrank_worker.py:253-254` becomes `merged["varId"] = merged["varId"].str.split("_E", n=1).str[0].str.split("_-", n=1).str[0]`.
 - `_lib/_merge_worker.py:564-566` becomes:
@@ -575,7 +573,6 @@ Append the block below to the end of `/work/.worktrees/modernize/AGENTS.md`, whi
 - No output change without proof: `scripts/compare_runs.py old new` exit 0 on non-LLM files.
 - pandas stays `<3.0`. VEP stays 104.3. See `docs/TODO-package-upgrades.md` before bumping anything.
 - Vendored skills in `.agents/skills/` (ponytail, pstack, archify). Read matching `SKILL.md` first. Don't edit vendored files.
-- Rust only if py-spy shows one Python fn ≥ 20 % wall. Library first.
 ```
 
 Gate: `prek run --all-files` passes.
@@ -587,15 +584,6 @@ Run in `/work/.worktrees/modernize` with `RARECOLLAB_LLM_REPLAY` unset:
 - `grep -rni ollama src README.md` returns nothing.
 - `grep -rn "requests.post" src` returns only `_lib/_llm.py`.
 - `pixi run -e dev python -c "import RareCollab; RareCollab.InSilicoAgent.ShowPrompt()"` prints the prompt, so imports resolve and the module loads.
-
-### Step 10 — Rust decision (after H4)
-
-- Act only if the H4 `py-spy` profile shows one Python function, excluding subprocess waits (bcftools/gatk/VEP/R) and HTTP waits, taking ≥ 20 % of total wall time.
-- Candidates are `_aim_bin/feature/scoring.apply_curate_scores` (:17), `apply_conservation_scores` (:62), and `_aim_bin/annotation/annotation_pipeline.py:319-347`.
-- Order of preference:
-  1. A vectorized pandas/numpy rewrite.
-  2. PyO3 + maturin crate under `rust/`, only if the hot code is a pure scalar loop after lifting the pandas parts out. It needs a differential test against the Python function on synthetic inputs.
-- If nothing crosses 20 %, report `no Rust: top Python frame <name> at <pct>%`.
 
 ## Critical files & anchors
 
@@ -619,7 +607,7 @@ Run in `/work/.worktrees/modernize` with `RARECOLLAB_LLM_REPLAY` unset:
 | H0 | `rc-new`, GPU node | `pixi install -e hpc`; `pixi run -e hpc python -c "import torch; print(torch.cuda.is_available(), torch.version.cuda)"`; `nvidia-smi` | `True 13.x`; driver ≥ 580 (CUDA 13 wheel). If `False`, MoE runs fp32 on CPU and H2 shows MoE `DIFF` |
 | H2 | `rc-new` | Login node: `singularity_images = Setup.PrepareSingularityImages(ref_dir)`, `llm_model = Setup.DownloadLLMModel(f"{ref_dir}/llm")` (17.6 GB, Mainline_Support layout). Then `Setup.LaunchLLMServer(llm_model, partition=..., container=singularity_images.llm, num_parallel=2)`, then `pixi run -e hpc just record S R /scratch/wd-new <url>`, then `pixi run -e hpc just compare /scratch/wd-main /scratch/wd-new` | Exit 0: no `DIFF` in any non-LLM file (features, MoE, candidates) after the format, pyranges1, HPO_SIM, vectorize and bcftools changes. Timings ratio ≤ 1.0 for `Features.ProcessVCF`, `Features.GenerateFeatures`, `DiagnosticEngine.MoE` |
 | H3 | `rc-new` | Inspect 5 files from each of `AgentEvaluation/HPO_Agent`, `OMIM_Agent`, `Agents/InSilico`, `Agents/Database` | Valid JSON with the agent's keys (`Conclusion`/`Reasoning` etc.); no `<think>` or chain-of-thought text in values; the SLURM job log `<log_dir>/llm_server.log` shows `n_parallel = 2`, the `inkling2_loop` architecture, and no grammar errors |
-| H4 | `rc-new` | `just profile S R /scratch/wd-prof <url>` | `profile.svg`, input to Step 10 |
+| H4 | `rc-new` | `just profile S R /scratch/wd-prof <url>` | `profile.svg` (wall-time hotspots, for later optimization) |
 | H5 | both | On the user's solved cases: rank of the known causal gene in each copy's `Integration.Review` CSVs, 5 repeats of `rc-new` | The user decides whether to push. Reference: the published gpt-oss-20B result is top-1/5/10 = 62/90/94 % on UDN |
 
 Replays: `RARECOLLAB_LLM_REPLAY=/scratch/wd-new/llm-recordings just run ...` reproduces H2's LLM outputs exactly after any later code fix. Recordings contain patient data and stay on the HPC; box tests use synthetic data only.
