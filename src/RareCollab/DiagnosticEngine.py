@@ -292,10 +292,11 @@ def MoE(
             list(range(N)),
             batch_size=BATCH_SIZE,
             shuffle=False,
-            num_workers=1,
+            # In-process: the collate closure can't be pickled, and Python 3.14's
+            # default forkserver start method would need that for a worker.
+            num_workers=0,
             collate_fn=collate_fn(processed_data, LABEL_COL, ckpt["domain_preprocs_state"]),
             pin_memory=(device == "cuda"),
-            persistent_workers=True,
         )
 
         # Preallocate outputs

@@ -49,18 +49,41 @@ def _read_table(path):
         return None
 
 
-def first_difference(a, b):
+def _roots(root):
+    return sorted({str(root), str(root.resolve())}, key=len, reverse=True)
+
+
+def _unroot_text(text, root):
+    """Swap a tree's own absolute path for a placeholder: two runs always differ there."""
+    for r in _roots(root):
+        text = text.replace(r, "<ROOT>")
+    return text
+
+
+def _unroot_frame(df, root):
+    obj = df.select_dtypes(include="object").columns
+    df[obj] = df[obj].map(lambda v: _unroot_text(v, root) if isinstance(v, str) else v)
+    return df
+
+
+def _frame_diff(x, y):
+    try:
+        pd.testing.assert_frame_equal(x, y, check_exact=False, rtol=1e-9)
+    except AssertionError as e:
+        return str(e).strip().splitlines()[0]
+    return None
+
+
+def first_difference(a, b, root_a, root_b):
     """Return None when files match, else a short description."""
     name = a.name
     if name.endswith((".feather", ".parquet")):
         reader = pd.read_feather if name.endswith(".feather") else pd.read_parquet
-        try:
-            pd.testing.assert_frame_equal(reader(a), reader(b), check_exact=False, rtol=1e-9)
-        except AssertionError as e:
-            return str(e).strip().splitlines()[0]
-        return None
+        return _frame_diff(_unroot_frame(reader(a), root_a), _unroot_frame(reader(b), root_b))
     if name.endswith(".json"):
-        return None if json.loads(a.read_text()) == json.loads(b.read_text()) else "JSON differs"
+        ja = json.loads(_unroot_text(a.read_text(), root_a))
+        jb = json.loads(_unroot_text(b.read_text(), root_b))
+        return None if ja == jb else "JSON differs"
     if name.endswith(".vcf.gz"):
         la, lb = _vcf_lines(a), _vcf_lines(b)
         for i, (x, y) in enumerate(zip(la, lb)):
@@ -70,11 +93,7 @@ def first_difference(a, b):
     if a.suffix in TEXT_SUFFIXES:
         da, db = _read_table(a), _read_table(b)
         if da is not None and db is not None:
-            try:
-                pd.testing.assert_frame_equal(da, db, check_exact=False, rtol=1e-9)
-            except AssertionError as e:
-                return str(e).strip().splitlines()[0]
-            return None
+            return _frame_diff(_unroot_frame(da, root_a), _unroot_frame(db, root_b))
     return None if a.read_bytes() == b.read_bytes() else "bytes differ"
 
 
@@ -107,7 +126,7 @@ def main(argv=None):
             print(f"{'ONLY_IN_A' if rel in fa else 'ONLY_IN_B'} {rel}")
             failed |= not llm
             continue
-        diff = first_difference(args.a / rel, args.b / rel)
+        diff = first_difference(args.a / rel, args.b / rel, args.a, args.b)
         if diff is None:
             continue
         if llm:
