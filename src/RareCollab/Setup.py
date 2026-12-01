@@ -316,7 +316,7 @@ def CheckRequiredTools(need_rna=False, mute=False):
         "singularity": "conda install -y -c conda-forge singularityce",
     }
     # FRASER 2.0; installing it also pulls OUTRIDER in as a dependency.
-    fraser_install = "conda install -y -c conda-forge -c bioconda bioconductor-fraser=2.2.0"
+    fraser_install = "conda install -y -c conda-forge -c bioconda 'bioconductor-fraser>=2.2'"
 
     if not mute:
         print("Python executable:", sys.executable)
