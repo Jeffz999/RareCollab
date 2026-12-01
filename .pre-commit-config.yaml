@@ -2,14 +2,10 @@ repos:
   - repo: builtin
     hooks:
       - id: trailing-whitespace
-        exclude: ^(\.agents|archify)/
       - id: end-of-file-fixer
-        exclude: ^(\.agents|archify)/
       - id: check-merge-conflict
-        exclude: ^(\.agents|archify)/
       - id: check-added-large-files
         args: [--maxkb=2048]
-        exclude: ^(\.agents|archify)/
   - repo: local
     hooks:
       - id: ruff-check

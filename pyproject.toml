@@ -63,14 +63,17 @@ rarecollab = { path = ".", editable = true }
 [tool.pixi.target.linux-aarch64.dependencies]
 pytorch-cpu = ">=2.15"
 
-[tool.pixi.feature.hpc]
-platforms = ["linux-64"]
-
-[tool.pixi.feature.hpc.dependencies]
+# CLI tools the pipeline shells out to; in dev too so integration tests run them for real.
+[tool.pixi.feature.tools.dependencies]
 samtools = ">=1.22"
 bcftools = ">=1.22"
 htslib = ">=1.22"
 gatk4 = ">=4.6"
+
+[tool.pixi.feature.hpc]
+platforms = ["linux-64"]
+
+[tool.pixi.feature.hpc.dependencies]
 wget = "*"
 gzip = "*"
 file = "*"
@@ -79,13 +82,13 @@ py-spy = ">=0.4"
 
 [tool.pixi.environments]
 default = { features = [], solve-group = "default" }
-dev = { features = ["dev"], solve-group = "default" }
-hpc = { features = ["hpc", "dev"], solve-group = "hpc" }
+dev = { features = ["dev", "tools"], solve-group = "default" }
+hpc = { features = ["hpc", "tools", "dev"], solve-group = "hpc" }
 
 [tool.ruff]
 target-version = "py314"
 line-length = 100
-extend-exclude = [".agents", "archify", "resources"]
+extend-exclude = [".omp", "archify", "resources"]
 force-exclude = true
 
 [tool.ruff.lint]
