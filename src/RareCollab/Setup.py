@@ -1192,6 +1192,8 @@ def _llama_server_args(binary, model_name, host, port, num_parallel, ctx_per_slo
         "-ngl",
         "999",
         "--jinja",
+        # -hf also fetches the repo's vision projector (mmproj) by default; text-only here.
+        "--no-mmproj",
     ]
 
 
