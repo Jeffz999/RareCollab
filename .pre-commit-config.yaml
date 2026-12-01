@@ -1,0 +1,29 @@
+repos:
+  - repo: builtin
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^(\.agents|archify)/
+      - id: end-of-file-fixer
+        exclude: ^(\.agents|archify)/
+      - id: check-merge-conflict
+        exclude: ^(\.agents|archify)/
+      - id: check-added-large-files
+        args: [--maxkb=2048]
+        exclude: ^(\.agents|archify)/
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: pixi run -e dev ruff check --fix
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format
+        entry: pixi run -e dev ruff format
+        language: system
+        types: [python]
+      - id: betterleaks
+        name: betterleaks
+        entry: betterleaks git --staged --redact
+        language: system
+        pass_filenames: false

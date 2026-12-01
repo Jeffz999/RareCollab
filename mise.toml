@@ -1,0 +1,7 @@
+[tools]
+uv = "0.13.9"
+pixi = "0.84.2"
+prek = "0.5.11"
+just = "1.59.0"
+betterleaks = "1.10.1"
+node = "24.22.3"
