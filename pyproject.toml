@@ -69,6 +69,7 @@ samtools = ">=1.22"
 bcftools = ">=1.22"
 htslib = ">=1.22"
 gatk4 = ">=4.6"
+just = ">=1.40"
 
 [tool.pixi.feature.hpc]
 platforms = ["linux-64"]
