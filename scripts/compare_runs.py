@@ -7,6 +7,7 @@ output dir) print ``LLM_DIFF`` and never fail.
 
 import argparse
 import gzip
+import io
 import json
 import sys
 from pathlib import Path
@@ -18,6 +19,8 @@ SKIP_DIRS = {"llm-recordings"}
 SKIP_SUFFIXES = (".tbi", ".csi", ".log", ".sif")
 LLM_DIRS = {"AgentEvaluation", "Agents"}
 VCF_IGNORED_HEADERS = ("##fileDate", "##bcftools_", "##GATKCommandLine", "##source")
+# Run-time stamps in text outputs (VEP tab output header).
+TEXT_IGNORED_LINES = ("## Output produced at",)
 TEXT_SUFFIXES = {".csv", ".tsv", ".txt", ""}
 
 
@@ -42,9 +45,16 @@ def _vcf_lines(path):
         return [ln for ln in fh if not ln.startswith(VCF_IGNORED_HEADERS)]
 
 
-def _read_table(path):
+def _read_text(path):
+    """Text with run-stamp lines dropped; gzip is decompressed (its header holds an mtime)."""
+    opener = gzip.open if path.name.endswith(".gz") else open
+    with opener(path, "rt", errors="replace") as fh:
+        return "".join(ln for ln in fh if not ln.startswith(TEXT_IGNORED_LINES))
+
+
+def _read_table(text):
     try:
-        return pd.read_csv(path, sep=None, engine="python")
+        return pd.read_csv(io.StringIO(text), sep=None, engine="python", comment=None)
     except Exception:
         return None
 
@@ -90,10 +100,17 @@ def first_difference(a, b, root_a, root_b):
             if x != y:
                 return f"line {i + 1}: {x.rstrip()!r} != {y.rstrip()!r}"
         return None if len(la) == len(lb) else f"line count {len(la)} != {len(lb)}"
-    if a.suffix in TEXT_SUFFIXES:
-        da, db = _read_table(a), _read_table(b)
+    inner = Path(name[: -len(".gz")]) if name.endswith(".gz") else a
+    if inner.suffix in TEXT_SUFFIXES:
+        ta = _unroot_text(_read_text(a), root_a)
+        tb = _unroot_text(_read_text(b), root_b)
+        da, db = _read_table(ta), _read_table(tb)
         if da is not None and db is not None:
-            return _frame_diff(_unroot_frame(da, root_a), _unroot_frame(db, root_b))
+            return _frame_diff(da, db)
+        return None if ta == tb else "text differs"
+    if name.endswith(".gz"):
+        with gzip.open(a, "rb") as fa, gzip.open(b, "rb") as fb:
+            return None if fa.read() == fb.read() else "decompressed bytes differ"
     return None if a.read_bytes() == b.read_bytes() else "bytes differ"
 
 
