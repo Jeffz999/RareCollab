@@ -60,6 +60,6 @@ Hostnames exact. No `*`, no IP, no port. Ask narrowest.
 - Patient data (HPO, variants, LLM recordings, work dirs) NEVER enter repo. Tests use synthetic fixtures only.
 - No output change without proof: `scripts/compare_runs.py old new` exit 0 on non-LLM files.
 - pandas stays `<3.0`. VEP stays 104.3. See `docs/TODO-package-upgrades.md` before bumping anything.
-- Vendored skills in `.agents/skills/` (ponytail, pstack, archify). Read matching `SKILL.md` first. Don't edit vendored files.
+- Skills (ponytail, pstack, archify) live in `.agents/skills/`: local only, untracked (`.git/info/exclude`). Never commit. Read matching `SKILL.md` first.
 - Rust only if py-spy shows one Python fn ≥ 20 % wall. Library first.
 - ruff `--fix` F401 deletes re-exports used as `mod.name` and star-imported names. Check importers before accepting.
