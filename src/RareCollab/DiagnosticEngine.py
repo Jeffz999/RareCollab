@@ -407,7 +407,9 @@ def _fraser_variant_hits(data: pd.DataFrame, splicing_data: pd.DataFrame) -> pd.
         splicing_data_pr.drop(columns=["seqnames", "start", "end"], errors="ignore")
     )
 
-    hit = pd.DataFrame(gr_pt.join_overlaps(gr_iv))
+    # join_overlaps keeps the left index, so a point hitting N junctions repeats
+    # its label N times; reset it so idxmin picks exactly one row per varId.
+    hit = pd.DataFrame(gr_pt.join_overlaps(gr_iv)).reset_index(drop=True)
     hit_min = hit.loc[
         hit.groupby("varId")["Fraser_pvaluesBetaBinomial_jaccard"].idxmin()
     ].reset_index(drop=True)

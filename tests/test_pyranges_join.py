@@ -32,3 +32,22 @@ def test_fraser_variant_hits_half_open_overlap():
     assert hits["Fraser_junction_start"].tolist() == [90, 150]
     assert hits["Fraser_junction_end"].tolist() == [110, 250]
     assert hits["Fraser_pvaluesBetaBinomial_jaccard"].tolist() == [0.01, 0.02]
+
+
+def test_fraser_variant_hits_keeps_min_pvalue_per_point():
+    data = pd.DataFrame({"Chromosome": ["chr1"], "Start": [100], "End": [101], "varId": ["a"]})
+    splicing = pd.DataFrame(
+        {
+            "seqnames": ["chr1", "chr1", "chr2"],
+            "start": [90, 95, 90],
+            "end": [109, 199, 109],
+            "Fraser_pvaluesBetaBinomial_jaccard": [0.5, 0.1, 0.001],
+            "strand": ["+", "+", "+"],
+            "hgnc_symbol": ["A", "B", "C"],
+            "geneSymbol": ["A", "B", "C"],
+        }
+    )
+    hits = _fraser_variant_hits(data, splicing)
+    assert hits["varId"].tolist() == ["a"]
+    assert hits["Fraser_pvaluesBetaBinomial_jaccard"].tolist() == [0.1]
+    assert hits["Fraser_junction_start"].tolist() == [95]

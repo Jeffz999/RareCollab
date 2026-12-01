@@ -73,7 +73,8 @@ OMIM = (
 
 def _load_main_module(tmp_path):
     src = subprocess.run(
-        ["git", "show", "main:src/RareCollab/_lib/_hpo_sim_worker.py"],
+        # b8ff376 = last commit before modernization (tag `baseline`); ancestor of every branch.
+        ["git", "show", "b8ff376:src/RareCollab/_lib/_hpo_sim_worker.py"],
         cwd=REPO,
         check=True,
         capture_output=True,

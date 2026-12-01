@@ -213,12 +213,18 @@ def CONVERT_GVCF(vcf_path, sample_id, work_dir, fasta_path, chrmap_file, overwri
         view = subprocess.Popen(
             ["bcftools", "view", "-r", standard_chrs, str(step1), "-Ou"], stdout=subprocess.PIPE
         )
-        subprocess.run(
-            ["bcftools", "sort", "-", "-Oz", "-o", str(step2)], stdin=view.stdout, check=True
-        )
-        view.stdout.close()
-        if view.wait():
-            raise subprocess.CalledProcessError(view.returncode, view.args)
+        # Close our copy of the read end at once, so view gets SIGPIPE if sort dies.
+        with view.stdout:
+            sort = subprocess.run(
+                ["bcftools", "sort", "-", "-Oz", "-o", str(step2)], stdin=view.stdout
+            )
+        if sort.returncode:
+            view.kill()
+        view.wait()
+        for proc in (sort, view):
+            if proc.returncode:
+                step2.unlink(missing_ok=True)
+                raise subprocess.CalledProcessError(proc.returncode, proc.args)
         subprocess.run(["tabix", "-f", "-p", "vcf", str(step2)], check=True)
         subprocess.run(
             [

@@ -1514,11 +1514,15 @@ def LaunchLocalLLMServer(
     url = f"http://{host}:{port}"
     log_path = Path(log_dir or ".") / "llama-server.log"
 
+    # Any HTTP answer means a server owns the port: llama-server replies 503
+    # while it downloads or loads the model, and a second one would fail to bind.
     try:
-        reused = requests.get(f"{url}/health", timeout=2).status_code == 200
+        requests.get(f"{url}/health", timeout=2)
+        reused = True
     except requests.exceptions.RequestException:
         reused = False
 
+    proc = None
     if reused:
         print(f"llama.cpp server already listening at {url}; reusing it")
         pid = None
@@ -1553,23 +1557,20 @@ def LaunchLocalLLMServer(
         pid = proc.pid
         print(f"Started llama-server (pid {pid}); log: {log_path}", flush=True)
 
-        start = time.time()
-        while time.time() - start < timeout_seconds:
-            if proc.poll() is not None:
-                raise RuntimeError(
-                    f"llama-server exited with code {proc.returncode}. Log: {log_path}"
-                )
-            try:
-                if requests.get(f"{url}/health", timeout=2).status_code == 200:
-                    break
-            except requests.exceptions.RequestException:
-                pass
-            time.sleep(2)
-        else:
-            raise TimeoutError(
-                f"llama-server did not become ready at {url} within {timeout_seconds}s. "
-                f"Log: {log_path}"
-            )
+    start = time.time()
+    while time.time() - start < timeout_seconds:
+        if proc is not None and proc.poll() is not None:
+            raise RuntimeError(f"llama-server exited with code {proc.returncode}. Log: {log_path}")
+        try:
+            if requests.get(f"{url}/health", timeout=2).status_code == 200:
+                break
+        except requests.exceptions.RequestException:
+            pass
+        time.sleep(2)
+    else:
+        raise TimeoutError(
+            f"llama-server did not become ready at {url} within {timeout_seconds}s. Log: {log_path}"
+        )
 
     CheckLLMServer(url, model_name)
     return {

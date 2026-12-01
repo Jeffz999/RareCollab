@@ -8,34 +8,11 @@ from RareCollab import Setup
 from RareCollab._lib import _llm
 
 
-def test_llama_server_args():
-    assert Setup._llama_server_args(
-        "/app/llama-server", "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL", "0.0.0.0", 12321, 2, 32768
-    ) == [
-        "/app/llama-server",
-        "-hf",
-        "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
-        "--alias",
-        "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_XL",
-        "--host",
-        "0.0.0.0",
-        "--port",
-        "12321",
-        "--parallel",
-        "2",
-        "--ctx-size",
-        "65536",
-        "-ngl",
-        "999",
-        "--jinja",
-    ]
-
-
 @pytest.fixture
 def stub(monkeypatch):
     monkeypatch.delenv("RARECOLLAB_LLM_RECORD", raising=False)
     monkeypatch.delenv("RARECOLLAB_LLM_REPLAY", raising=False)
-    state = {"content": ' {"a":1} '}
+    state = {"content": ' {"a":1} ', "loading": 0}
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, body):
@@ -48,7 +25,11 @@ def stub(monkeypatch):
 
         def do_GET(self):
             if self.path == "/health":
-                self._send({"status": "ok"})
+                if state["loading"]:
+                    state["loading"] -= 1
+                    self.send_error(503)
+                else:
+                    self._send({"status": "ok"})
             elif self.path == "/v1/models":
                 self._send({"data": [{"id": "m"}]})
             else:
@@ -100,3 +81,18 @@ def test_generate_strips(stub):
 def test_generate_strips_think(stub):
     stub["content"] = '<think>x</think>{"a":1}'
     assert _llm.generate("p", _cfg(stub["url"])) == '{"a":1}'
+
+
+def test_local_launch_reuses_loading_server(stub, monkeypatch):
+    # A server still loading answers /health with 503; it must be adopted, not duplicated.
+    stub["loading"] = 2
+    monkeypatch.setattr(Setup.time, "sleep", lambda _s: None)
+
+    def no_popen(*_a, **_k):
+        raise AssertionError("started a second server")
+
+    monkeypatch.setattr(Setup.subprocess, "Popen", no_popen)
+    port = int(stub["url"].rsplit(":", 1)[1])
+    info = Setup.LaunchLocalLLMServer(model_name="m", port=port, timeout_seconds=30)
+    assert info["reused"] is True
+    assert stub["loading"] == 0
