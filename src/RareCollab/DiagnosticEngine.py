@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pyranges as pr
+import pyranges1 as pr
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
@@ -396,6 +396,29 @@ def _join_rule_labels(row_bool: pd.Series) -> str:
     return ", ".join(names)
 
 
+def _fraser_variant_hits(data: pd.DataFrame, splicing_data: pd.DataFrame) -> pd.DataFrame:
+    """Per variant, the overlapping FRASER junction with the smallest p-value."""
+    splicing_data_pr = splicing_data.rename(
+        columns={"seqnames": "Chromosome", "start": "Start", "end": "End"}
+    )
+    splicing_data_pr["End"] = splicing_data_pr["End"] + 1
+    gr_pt = pr.PyRanges(data[["Chromosome", "Start", "End", "varId"]])
+    gr_iv = pr.PyRanges(
+        splicing_data_pr.drop(columns=["seqnames", "start", "end"], errors="ignore")
+    )
+
+    hit = pd.DataFrame(gr_pt.join_overlaps(gr_iv))
+    hit_min = hit.loc[
+        hit.groupby("varId")["Fraser_pvaluesBetaBinomial_jaccard"].idxmin()
+    ].reset_index(drop=True)
+    hit_min = hit_min.rename(
+        columns={"Start_b": "Fraser_junction_start", "End_b": "Fraser_junction_end"}
+    )
+    return hit_min.drop(
+        columns=["Chromosome", "Start", "End", "strand", "hgnc_symbol", "geneSymbol"]
+    )
+
+
 def filter_one(
     sample_id, moe_path, expression_path, splicing_path, ase_path, output_path, overwrite=False
 ):
@@ -493,26 +516,7 @@ def filter_one(
         )
 
         # Variant-level via pyranges interval join
-        splicing_data_pr = splicing_data.copy()
-        splicing_data_pr = splicing_data_pr.rename(
-            columns={"seqnames": "Chromosome", "start": "Start", "end": "End"}
-        )
-        splicing_data_pr["End"] = splicing_data_pr["End"] + 1
-        gr_pt = pr.PyRanges(data[["Chromosome", "Start", "End", "varId"]])
-        gr_iv = pr.PyRanges(
-            splicing_data_pr.drop(columns=["seqnames", "start", "end"], errors="ignore")
-        )
-
-        hit = gr_pt.join(gr_iv).df
-        hit_min = hit.loc[
-            hit.groupby("varId")["Fraser_pvaluesBetaBinomial_jaccard"].idxmin()
-        ].reset_index(drop=True)
-        hit_min = hit_min.rename(
-            columns={"Start_b": "Fraser_junction_start", "End_b": "Fraser_junction_end"}
-        )
-        hit_min = hit_min.drop(
-            columns=["Chromosome", "Start", "End", "strand", "hgnc_symbol", "geneSymbol"]
-        )
+        hit_min = _fraser_variant_hits(data, splicing_data)
 
         data = data.merge(splicing_min_gene_level, on="geneSymbol", how="left")
         data = data.merge(hit_min, on="varId", how="left")
