@@ -188,7 +188,6 @@ def CONVERT_GVCF(vcf_path, sample_id, work_dir, fasta_path, chrmap_file, overwri
         action = "not_gvcf_symlink_vcf_and_tbi"
     else:
         step1 = sample_dir / "step1.vcf.gz"
-        step1_1 = sample_dir / "step1_1.vcf.gz"
         step2 = sample_dir / "step2.vcf.gz"
         step3 = sample_dir / "step3.vcf.gz"
         step4 = sample_dir / "step4.vcf.gz"
@@ -210,11 +209,15 @@ def CONVERT_GVCF(vcf_path, sample_id, work_dir, fasta_path, chrmap_file, overwri
         )
         subprocess.run(["tabix", "-f", "-p", "vcf", str(step1)], check=True)
         standard_chrs = ",".join([str(i) for i in range(1, 23)] + ["X", "Y"])
-        subprocess.run(
-            ["bcftools", "view", "-r", standard_chrs, str(step1), "-Oz", "-o", str(step1_1)],
-            check=True,
+        view = subprocess.Popen(
+            ["bcftools", "view", "-r", standard_chrs, str(step1), "-Ou"], stdout=subprocess.PIPE
         )
-        subprocess.run(["bcftools", "sort", str(step1_1), "-Oz", "-o", str(step2)], check=True)
+        subprocess.run(
+            ["bcftools", "sort", "-", "-Oz", "-o", str(step2)], stdin=view.stdout, check=True
+        )
+        view.stdout.close()
+        if view.wait():
+            raise subprocess.CalledProcessError(view.returncode, view.args)
         subprocess.run(["tabix", "-f", "-p", "vcf", str(step2)], check=True)
         subprocess.run(
             [

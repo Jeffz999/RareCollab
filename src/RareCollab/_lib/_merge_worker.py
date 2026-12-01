@@ -385,6 +385,15 @@ def _split_select(series, pick):
     return series.map(one)
 
 
+def _first_hgmd_rs(hr):
+    """First comma-separated entry of each str; str() of every other value."""
+    out = hr.astype(str)
+    is_str = hr.map(type).eq(str)
+    if is_str.any():
+        out[is_str] = hr[is_str].str.split(",", n=1).str[0]
+    return out
+
+
 def _feature_engineering(score_file, tier_file, feature_stats):
     """
     Direct port of fillna_tier.feature_engineering.
@@ -648,9 +657,7 @@ def _feature_engineering(score_file, tier_file, feature_stats):
     patient["hom"] = _split_select(patient["hom"], max)
     patient["hom"] = pd.to_numeric(patient["hom"], errors="coerce").fillna(0).astype("float64")
 
-    patient["hgmd_rs"] = patient["hgmd_rs"].apply(
-        lambda x: x.split(",")[0] if type(x) == str else str(x)  # noqa: E721
-    )
+    patient["hgmd_rs"] = _first_hgmd_rs(patient["hgmd_rs"])
     patient.loc[patient["hgmd_rs"] == "-", "hgmd_rs"] = 0
     patient["hgmd_rs"] = patient["hgmd_rs"].astype("float64")
 
