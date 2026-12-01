@@ -19,11 +19,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pysam
-import requests
 from tqdm import tqdm
 
 from ._lib import _evidence_labels as _labels
 from ._lib._analysis import analysis_subdir, row_analysis
+from ._lib._llm import generate
 
 # ---------------------------------------------------------------------------
 # Prompts
@@ -797,19 +797,9 @@ def _rna_llm_one(task, llm_config, overwrite):
     if out_path.exists() and not overwrite:
         return "skipped"
 
-    payload = {
-        "model": llm_config["model_name"],
-        "prompt": task["prompt"],
-        "stream": False,
-        "options": {"temperature": float(llm_config["temperature"])},
-    }
-    url = f"{llm_config['ollama_url'].rstrip('/')}/api/generate"
-
     last = ""
     for _ in range(3):
-        response = requests.post(url, json=payload, timeout=600)
-        response.raise_for_status()
-        last = response.json().get("response", "").strip()
+        last = generate(task["prompt"], llm_config)
         try:
             obj = json.loads(last)
         except json.JSONDecodeError:

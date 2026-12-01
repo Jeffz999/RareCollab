@@ -15,6 +15,7 @@ import requests
 from tqdm import tqdm
 
 from ._lib._analysis import analysis_subdir, row_analysis
+from ._lib._llm import generate
 
 # Headroom for the ".{name}.{token}.tmp" name a record is staged under, which
 # is the wider of the two and the one the filesystem has to accept first.
@@ -212,10 +213,8 @@ def database_process_one(
     return 1
 
 
-def call_ollama_one(
-    model_name,
-    ollama_url,
-    temperature,
+def llm_one(
+    llm_config,
     llm_res_dir,
     clinvar_submissions_dir,
     varId,
@@ -258,16 +257,7 @@ def call_ollama_one(
     if have_answer:
         return 1
 
-    payload = {
-        "model": model_name,
-        "prompt": prompt_text,
-        "stream": False,
-        "options": {"temperature": float(temperature)},
-    }
-    r = requests.post(f"{ollama_url.rstrip('/')}/api/generate", json=payload, timeout=600)
-    r.raise_for_status()
-    data = r.json()
-    llm_output = data.get("response", "").strip()
+    llm_output = generate(prompt_text, llm_config)
     obj = json.loads(llm_output)
 
     conclusion = obj.get("conclusion", "Neutral")
@@ -516,10 +506,8 @@ def RunAgent(
     with ThreadPoolExecutor(max_workers=LLM_WORKERS) as ex:
         futures = [
             ex.submit(
-                call_ollama_one,
-                llm_config["model_name"],
-                llm_config["ollama_url"],
-                llm_config["temperature"],
+                llm_one,
+                llm_config,
                 llm_res_dir,
                 clinvar_submissions_dir,
                 varId,

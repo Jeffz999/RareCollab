@@ -16,6 +16,8 @@ import requests
 from Bio import Entrez, Medline
 from tqdm import tqdm
 
+from ._lib._llm import generate
+
 
 # ↓-↓-↓-↓-↓-↓-↓-↓-↓-↓-↓
 # ↓-↓-Preprocessing-↓-↓
@@ -371,9 +373,7 @@ Definition of Vaild Frequency Term:
 
 
 def hpo_llm_one(
-    model_name,
-    ollama_url,
-    temperature,
+    llm_config,
     llm_dir,
     sample_id,
     gene,
@@ -413,21 +413,11 @@ def hpo_llm_one(
     if have_answer:
         return 1
 
-    payload = {
-        "model": model_name,
-        "prompt": prompt_text,
-        "stream": False,
-        "options": {"temperature": float(temperature)},
-    }
-
     # Long reasoning + bullets often breaks JSON; retry 3x
     obj = None
     last_output = None
     for attempt in range(3):
-        r = requests.post(f"{ollama_url.rstrip('/')}/api/generate", json=payload, timeout=600)
-        r.raise_for_status()
-        data = r.json()
-        last_output = data.get("response", "").strip()
+        last_output = generate(prompt_text, llm_config)
         try:
             obj = json.loads(last_output)
             break
@@ -508,9 +498,7 @@ def RunAgent_HPO(samplesheet, work_dir, llm_config, overwrite=False):
         futures = [
             ex.submit(
                 hpo_llm_one,
-                llm_config["model_name"],
-                llm_config["ollama_url"],
-                llm_config["temperature"],
+                llm_config,
                 llm_dir,
                 row.identifier,
                 row.geneSymbol,
@@ -669,9 +657,7 @@ def ShowPrompt(which=None):
 
 
 def omim_llm_one(
-    model_name,
-    ollama_url,
-    temperature,
+    llm_config,
     llm_dir,
     sample_id,
     gene,
@@ -712,21 +698,11 @@ def omim_llm_one(
     if have_answer:
         return 1
 
-    payload = {
-        "model": model_name,
-        "prompt": prompt_text,
-        "stream": False,
-        "options": {"temperature": float(temperature)},
-    }
-
     # Long reasoning + bullets often breaks JSON; retry 3x
     obj = None
     last_output = None
     for attempt in range(3):
-        r = requests.post(f"{ollama_url.rstrip('/')}/api/generate", json=payload, timeout=600)
-        r.raise_for_status()
-        data = r.json()
-        last_output = data.get("response", "").strip()
+        last_output = generate(prompt_text, llm_config)
         try:
             obj = json.loads(last_output)
             break
@@ -809,9 +785,7 @@ def RunAgent_OMIM(samplesheet, work_dir, llm_config, overwrite=False):
         futures = [
             ex.submit(
                 omim_llm_one,
-                llm_config["model_name"],
-                llm_config["ollama_url"],
-                llm_config["temperature"],
+                llm_config,
                 llm_dir,
                 row.identifier,
                 row.geneSymbol,
@@ -1115,9 +1089,7 @@ def literature_fetch_one(
     gene_pubmed_dir,
     collected_lit_dir,
     related_lit_dir,
-    model_name,
-    ollama_url,
-    temperature,
+    llm_config,
     literature_categories,
     eutils_efetch_url,
     ncbi_email,
@@ -1168,20 +1140,11 @@ def literature_fetch_one(
         recs = efetch_medline(pmids=pmids)
         items = local_strict_filter(recs, gene, max_keep=50)
         prompt_text = prompt_for_classification(gene, items)
-        payload = {
-            "model": model_name,
-            "prompt": prompt_text,
-            "stream": False,
-            "options": {"temperature": float(temperature)},
-        }
 
         obj = None
         last_output = None
         for attempt in range(3):
-            r = requests.post(f"{ollama_url.rstrip('/')}/api/generate", json=payload, timeout=600)
-            r.raise_for_status()
-            data = r.json()
-            last_output = data.get("response", "").strip()
+            last_output = generate(prompt_text, llm_config, json_mode=False)
             llm_output_fixed = last_output.replace("\\t", "\t")
             try:
                 obj = pd.read_csv(StringIO(llm_output_fixed), sep="\t", dtype=str)
@@ -1235,9 +1198,7 @@ def literature_fetch_one(
 
 
 def literature_llm_one(
-    model_name,
-    ollama_url,
-    temperature,
+    llm_config,
     llm_dir,
     related_lit_dir,
     sample_id,
@@ -1290,20 +1251,10 @@ def literature_llm_one(
     if have_answer:
         return 1
 
-    payload = {
-        "model": model_name,
-        "prompt": prompt_text,
-        "stream": False,
-        "options": {"temperature": float(temperature)},
-    }
-
     obj = None
     last_output = None
     for attempt in range(3):
-        r = requests.post(f"{ollama_url.rstrip('/')}/api/generate", json=payload, timeout=600)
-        r.raise_for_status()
-        data = r.json()
-        last_output = data.get("response", "").strip()
+        last_output = generate(prompt_text, llm_config)
         try:
             obj = json.loads(last_output)
             break
@@ -1431,9 +1382,7 @@ def RunAgent_Literature(
                 gene_pubmed_dir,
                 collected_lit_dir,
                 related_lit_dir,
-                llm_config["model_name"],
-                llm_config["ollama_url"],
-                llm_config["temperature"],
+                llm_config,
                 LITERATURE_CATEGORIES,
                 EUTILS_EFETCH,
                 ncbi_email,
@@ -1476,9 +1425,7 @@ def RunAgent_Literature(
         futures = [
             ex.submit(
                 literature_llm_one,
-                llm_config["model_name"],
-                llm_config["ollama_url"],
-                llm_config["temperature"],
+                llm_config,
                 llm_dir,
                 related_lit_dir,
                 row.identifier,
